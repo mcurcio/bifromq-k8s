@@ -1,0 +1,83 @@
+# Live test
+
+`run.sh` runs the plugin the way a cluster would, on local Docker, and checks what the unit tests
+cannot: that the official broker loads it, that it reads real MqttLogin objects from a real
+Kubernetes API server, and that real MQTT clients see the refusals and disconnects the plugin
+promises. CI runs it on every pull request; it takes a few minutes.
+
+```bash
+livetest/run.sh                                         # builds the plugin from this checkout
+PLUGIN_IMAGE=ghcr.io/<owner>/bifromq-kubernetes-auth:<version> \
+  livetest/run.sh                                       # tests a published image instead
+KEEP=1 livetest/run.sh                                  # leave the containers up to poke at
+livetest/run.sh clean                                   # remove them
+```
+
+Needs Docker Engine 28 or later (image mounts), `python3`, `curl` and `awk` on the host. Results go
+to `livetest/.work/results.txt` (each check as PASS or FAIL, with the client output as evidence)
+and logs to `livetest/.work/logs/` (broker logs, every client's time-stamped output, the
+plugin's metrics); `LIVETEST_DIR` moves both. The service-account token the broker uses is
+deleted when the run ends (unless `KEEP=1`), so the folder holds only results and logs. The exit
+status is 0 only when every check passes.
+
+## What runs
+
+| Container | Image (pinned in `run.sh`) | Stands in for |
+|---|---|---|
+| `livetest-k3s` | `rancher/k3s` | a cluster's API server |
+| `livetest-bifromq` | `apache/bifromq:4.0.1-incubating` | one broker pod |
+| `livetest-mqtt`, `livetest-sub-*` | `eclipse-mosquitto` | MQTT clients (3.1.1 and 5) |
+
+- **The type** is `deploy/mqttlogin-crd.yaml`, installed under the group `mqtt.example.com`
+  with the kustomize patch from the README's "Installing under another group"; the broker gets
+  `MQTTLOGIN_API_GROUP=mqtt.example.com`. So every run also tests the configurable group.
+- **The broker's identity** is a service account that may only get, list and watch MqttLogin
+  objects in namespace `livetest` (as `examples/rbac.yaml` grants), never Secrets. Its token, the
+  API server's CA and the namespace are mounted at `/var/run/secrets/kubernetes.io/serviceaccount`,
+  with `KUBERNETES_SERVICE_HOST`/`PORT` set, exactly as Kubernetes does for a pod. The tenant is
+  left at its default.
+- **The plugin** is the plugin image mounted over the broker's `plugins` folder
+  (`--mount type=image`, Docker's equivalent of a pod's image volume), which hides the image's
+  demo plugin.
+- **The broker settings** are `standalone.yml` (the auth provider; a cluster environment name,
+  which the broker requires) and, through the official start script's environment,
+  `EXTRA_JVM_OPTS="-Dclient_redirect_check_interval_seconds=5 -DByPassPermCheckError=false"` and
+  `JVM_HEAP_OPTS`.
+
+## What each part checks
+
+1. **The plugin loads**: the plugins folder holds only the plugin jar; the broker logs one plugin,
+   `bifromq-kubernetes-auth`, with `MqttLoginAuthProvider` as auth provider and
+   `MqttLoginClientBalancer` as client balancer; nothing names the demo plugin; the type exists
+   only under the configured group; the first full read succeeded.
+5. **The JVM options reach the JVM**: each option is on PID 1's command line, and the broker logs
+   `client_redirect_check_interval_seconds=5` and `ByPassPermCheckError=false` as in effect.
+2. **Logins and rights**: right password accepted (3.1.1 and 5); wrong password refused (CONNACK
+   4 and 134); a client id other than the user name refused (5); a publish outside the login's
+   trees refused (MQTT 5: PUBACK 135; MQTT 3.1.1: the broker closes the connection, as 3.1.1 has
+   no refusal code); a granted read arrives; listening on `#`, `$SYS/#` or a sibling prefix
+   refused (SUBACK 128 and 135). The API server itself refuses an object whose command topic lies
+   outside its tree (the type's CEL rule) and accepts one inside it (a server-side dry run).
+4. **A rights change applies without a reconnect**: one open writer connection is refused on
+   `w2`, its object gains `w2`, and the same connection's next publish is accepted and delivered;
+   the reader then loses `w2` and stops receiving. Neither connection reconnects.
+3. **Rotation and removal close open connections**: a new password (and so a new fingerprint),
+   and a deleted object, each close an open MQTT 3.1.1 and an MQTT 5 connection within the check
+   interval plus 2 s, with no broker restart; the clients' retries with the old password are
+   refused. MQTT 5 clients get DISCONNECT 156 ("use another server", no server reference). MQTT
+   3.1.1 has no server DISCONNECT, so its close time is the client's retry minus mosquitto's 1 s
+   reconnect delay (the MQTT 5 client's own DISCONNECT-to-retry gap shows that delay).
+6. **The API server goes away** (stopped, so the watch is cut, not hung): the table goes stale but
+   keeps its logins, `/ready` stays 200, logins are still accepted, an open connection survives
+   two check intervals, and the table is confirmed again once the API server is back.
+
+It also records, without judging: how long the broker takes to accept its first login after the
+plugin is ready (the broker's own warm-up, tens of seconds), and which wills the forced closes
+publish.
+
+## Not covered
+
+- A hung watch (connection alive, no events): the plugin's backstop is a full read every 300 s;
+  proving it needs a network cut that leaves the API server reachable to others, and a 5-minute
+  wait.
+- More than one broker pod, and the image volume in a real pod.
