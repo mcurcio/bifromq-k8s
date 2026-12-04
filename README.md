@@ -28,6 +28,7 @@ least 2, within 60 s) is held rather than applied, so a bad deploy cannot lock e
 - [Installing under another group](#installing-under-another-group)
 - [Broker settings](#broker-settings)
 - [Status and metrics](#status-and-metrics)
+- [Security](#security)
 - [Building and testing](#building-and-testing)
 - [Extending](#extending)
 
@@ -37,14 +38,14 @@ Each [release](https://github.com/frigidmedia/bifromq-k8s/releases) publishes:
 
 | What | Where |
 |---|---|
-| The image (holds only `/bifromq-k8s.jar`; `linux/amd64`, `linux/arm64`) | `ghcr.io/frigidmedia/bifromq-k8s:<version>` |
+| The image (holds only `/bifromq-k8s.jar`; `linux/amd64`, `linux/arm64`) | `ghcr.io/frigidmedia/bifromq-k8s:<version>`, the version without the `v` (`1.0.0`) |
 | The type definition (a CustomResourceDefinition) | release asset `mqttlogin-crd.yaml` |
 | The jar, and the checksums of both files | release assets `bifromq-k8s-<version>.jar`, `SHA256SUMS` |
 
-1. Install the type (once per cluster; `<version>` is a release tag such as `v1.0.0`):
+1. Install the type (once per cluster; the download URL takes the release tag, with the `v`):
 
    ```bash
-   kubectl apply -f https://github.com/frigidmedia/bifromq-k8s/releases/download/<version>/mqttlogin-crd.yaml
+   kubectl apply -f https://github.com/frigidmedia/bifromq-k8s/releases/download/v<version>/mqttlogin-crd.yaml
    ```
 
 2. Let the broker's service account read MqttLogin objects in its namespace:
@@ -57,11 +58,17 @@ Each [release](https://github.com/frigidmedia/bifromq-k8s/releases) publishes:
    broker config. Outside Kubernetes image volumes, copy the jar from the release into the
    broker's `plugins` folder instead.
 
-4. Create a login: [`examples/mqttlogin.yaml`](examples/mqttlogin.yaml).
+4. Create a login from [`examples/mqttlogin.yaml`](examples/mqttlogin.yaml) with a new random
+   password. The example's own password, `change-me`, is published with its hash: never apply
+   the file as it stands.
 
    ```bash
-   kubectl apply -f examples/mqttlogin.yaml
-   mosquitto_pub -h <broker> -i sensor-1 -u sensor-1 -P change-me -t example/sensors/sensor-1/state -m on
+   password=$(openssl rand -hex 32)   # 256 random bits (see Security)
+   sha=$(printf %s "$password" | sha256sum | cut -d' ' -f1)
+   fingerprint=$(printf %s "sensor-1:$sha" | sha256sum | cut -d' ' -f1)
+   sed -e "s/^  passwordSha256: .*/  passwordSha256: $sha/" \
+       -e "s/^  fingerprint: .*/  fingerprint: $fingerprint/" examples/mqttlogin.yaml | kubectl apply -f -
+   mosquitto_pub -h <broker> -i sensor-1 -u sensor-1 -P "$password" -t example/sensors/sensor-1/state -m on
    ```
 
 The broker refuses every login until the plugin's first full read is done; `/ready` (below) says
@@ -175,6 +182,23 @@ The plugin serves, on `MQTTLOGIN_STATUS_PORT`:
 | `mqtt_login_held_removals` | Logins whose removal is held by the mass-removal hold. A held login keeps its last rights until its object returns or the broker restarts; alert on it. |
 
 Every labelled series exists from the start at 0.
+
+## Security
+
+- **Writing MqttLogin objects is broker access.** Anyone who can create or update MqttLogin
+  objects in the watched namespace can make a login with any rights. Grant `create`, `update`,
+  `patch` and `delete` on `mqttlogins` only to whatever issues logins, and keep the type out of
+  broad roles (for example, do not add the aggregation labels that put it into the built-in
+  `edit` or `view` roles).
+- **The stored hash is unsalted SHA-256.** Anyone who can read the objects (`get`, `list` or
+  `watch` on `mqttlogins`) can test guesses against every hash offline, fast. Use only random
+  passwords with at least 128 bits of entropy (`openssl rand -hex 32` gives 256); never a chosen
+  word or a password used elsewhere. Read access is for the broker alone
+  ([`examples/rbac.yaml`](examples/rbac.yaml)).
+- The broker's service account needs only `get`, `list` and `watch` on `mqttlogins`; the plugin
+  never reads Secrets.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Building and testing
 

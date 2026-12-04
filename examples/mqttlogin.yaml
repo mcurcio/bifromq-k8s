@@ -1,4 +1,6 @@
-# One login: client id and username sensor-1, password "change-me".
+# One login: client id and username sensor-1, password "change-me". This password and its hash
+# are published: replace both (and the fingerprint) with a random password's before applying,
+# as the README's Quickstart does.
 #
 #   passwordSha256: printf %s 'change-me' | sha256sum
 #   fingerprint:    any 64 lowercase hex digits that change whenever the password or the client id
