@@ -10,6 +10,7 @@
 #
 #   docker buildx build --build-arg VERSION=1.2.3 -t bifromq-k8s .
 #   docker buildx build --build-arg VERSION=1.2.3 --target jar --output dist .   # the jar alone
+#   docker buildx build --build-context jar=dist -t bifromq-k8s .   # an image of a jar built before
 #
 # The base is pinned by tag and digest. To refresh the digest (the multi-arch index digest):
 #   docker buildx imagetools inspect maven:3.9-eclipse-temurin-17 --format '{{json .Manifest.Digest}}'
@@ -27,6 +28,8 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -C -Drevision="$VERSION" ver
 FROM scratch AS jar
 COPY --from=build /bifromq-k8s-*.jar /
 
-# The image: the jar alone, at a fixed path.
+# The image: the jar alone, at a fixed path, taken from the `jar` stage. A release's image passes
+# the release's own assets as that stage (`--build-context jar=dist`), so the image holds the very
+# jar SHA256SUMS lists instead of a second build of it.
 FROM scratch
-COPY --from=build /src/target/bifromq-k8s.jar /bifromq-k8s.jar
+COPY --from=jar /bifromq-k8s-*.jar /bifromq-k8s.jar
