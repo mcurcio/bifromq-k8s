@@ -1,0 +1,26 @@
+# What the broker's service account needs: get, list and watch on MqttLogin objects in the
+# namespace the plugin watches, and nothing else (no Secrets). Change the namespace, the service
+# account, and the group if you installed the type under another one (see the README).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mqttlogin-reader
+  namespace: mqtt
+rules:
+  - apiGroups: ["mqtt.mcurcio.github.io"]
+    resources: ["mqttlogins"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bifromq-mqttlogin-reader
+  namespace: mqtt
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mqttlogin-reader
+subjects:
+  - kind: ServiceAccount
+    name: bifromq
+    namespace: mqtt
