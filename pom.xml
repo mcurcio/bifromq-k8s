@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  bifromq-kubernetes-auth: one shaded pf4j jar (target/bifromq-kubernetes-auth.jar) holding two
+  bifromq-k8s: one shaded pf4j jar (target/bifromq-k8s.jar) holding two
   BifroMQ extensions over one watched table of MqttLogin objects. Built and tested inside the
   multi-stage Dockerfile beside this file (no host toolchain needed); the type definition the tests
   read is deploy/mqttlogin-crd.yaml.
@@ -17,14 +17,14 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
 
-  <groupId>io.github.mcurcio</groupId>
-  <artifactId>bifromq-kubernetes-auth</artifactId>
+  <groupId>io.github.frigidmedia</groupId>
+  <artifactId>bifromq-k8s</artifactId>
   <version>${revision}</version>
   <packaging>jar</packaging>
 
-  <name>bifromq-kubernetes-auth</name>
+  <name>bifromq-k8s</name>
   <description>A BifroMQ plugin that keeps MQTT logins and topic rights in Kubernetes MqttLogin objects.</description>
-  <url>https://github.com/mcurcio/bifromq-kubernetes-auth</url>
+  <url>https://github.com/frigidmedia/bifromq-k8s</url>
   <licenses>
     <license>
       <name>Apache-2.0</name>
@@ -38,7 +38,7 @@
     </developer>
   </developers>
   <scm>
-    <url>https://github.com/mcurcio/bifromq-kubernetes-auth</url>
+    <url>https://github.com/frigidmedia/bifromq-k8s</url>
   </scm>
 
   <properties>
@@ -155,7 +155,7 @@
   </dependencies>
 
   <build>
-    <finalName>bifromq-kubernetes-auth</finalName>
+    <finalName>bifromq-k8s</finalName>
     <testResources>
       <!-- The type definition (the one each release attaches), read by SchemaContractTest. -->
       <testResource>
@@ -265,8 +265,8 @@
                   <manifestEntries>
                     <!-- Jackson ships Java-version-specific classes under META-INF/versions. -->
                     <Multi-Release>true</Multi-Release>
-                    <Plugin-Id>bifromq-kubernetes-auth</Plugin-Id>
-                    <Plugin-Class>io.github.mcurcio.bifromq.kubernetesauth.MqttLoginPlugin</Plugin-Class>
+                    <Plugin-Id>bifromq-k8s</Plugin-Id>
+                    <Plugin-Class>io.github.frigidmedia.bifromq.k8s.MqttLoginPlugin</Plugin-Class>
                     <Plugin-Version>${project.version}</Plugin-Version>
                   </manifestEntries>
                 </transformer>

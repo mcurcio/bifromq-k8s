@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the release assets for one version into dist/ (usage: scripts/release-build.sh <version>):
-#   dist/bifromq-kubernetes-auth-<version>.jar  the plugin jar (every unit test runs first)
+#   dist/bifromq-k8s-<version>.jar  the plugin jar (every unit test runs first)
 #   dist/mqttlogin-crd.yaml                     deploy/mqttlogin-crd.yaml, byte for byte
 #   dist/SHA256SUMS                             sha256 of both
 # semantic-release runs it as its prepare step; CI runs it on every pull request with a made-up
@@ -16,7 +16,7 @@ mkdir -p "$dist"
 docker buildx build --target jar --build-arg "VERSION=$version" --output "type=local,dest=$dist" "$root"
 cp "$root/deploy/mqttlogin-crd.yaml" "$dist/mqttlogin-crd.yaml"
 
-jar="bifromq-kubernetes-auth-$version.jar"
+jar="bifromq-k8s-$version.jar"
 test -f "$dist/$jar" || { echo "release-build: $dist/$jar was not built" >&2; exit 1; }
 cd "$dist"
 if command -v sha256sum >/dev/null; then

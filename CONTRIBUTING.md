@@ -8,8 +8,8 @@ Everything builds in Docker (Engine 28 or later for the live test); no Java, Mav
 needed on the host. See the README's "Building and testing":
 
 ```bash
-docker buildx build -t bifromq-kubernetes-auth .   # compiles and runs every unit test
-scripts/smoke.sh bifromq-kubernetes-auth
+docker buildx build -t bifromq-k8s .   # compiles and runs every unit test
+scripts/smoke.sh bifromq-k8s
 scripts/release-build.sh 0.0.0-dev
 livetest/run.sh
 ```

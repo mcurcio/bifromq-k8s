@@ -1,5 +1,5 @@
-# bifromq-kubernetes-auth as a files-only image: one shaded pf4j jar at
-# /bifromq-kubernetes-auth.jar and nothing else. Mount it (a Kubernetes image volume, or
+# bifromq-k8s as a files-only image: one shaded pf4j jar at
+# /bifromq-k8s.jar and nothing else. Mount it (a Kubernetes image volume, or
 # `docker run --mount type=image`) as the broker's plugins folder, so the official apache/bifromq
 # image runs unmodified.
 #
@@ -8,7 +8,7 @@
 # match (Maven only warns by default). The build stage runs on the build host's own platform: the
 # jar is the same for every platform the image is published for.
 #
-#   docker buildx build --build-arg VERSION=1.2.3 -t bifromq-kubernetes-auth .
+#   docker buildx build --build-arg VERSION=1.2.3 -t bifromq-k8s .
 #   docker buildx build --build-arg VERSION=1.2.3 --target jar --output dist .   # the jar alone
 #
 # The base is pinned by tag and digest. To refresh the digest (the multi-arch index digest):
@@ -21,12 +21,12 @@ COPY pom.xml ./
 COPY deploy ./deploy
 COPY src ./src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -C -Drevision="$VERSION" verify \
- && cp target/bifromq-kubernetes-auth.jar "/bifromq-kubernetes-auth-$VERSION.jar"
+ && cp target/bifromq-k8s.jar "/bifromq-k8s-$VERSION.jar"
 
 # The jar alone under its versioned name, for `--target jar --output <dir>` (release assets).
 FROM scratch AS jar
-COPY --from=build /bifromq-kubernetes-auth-*.jar /
+COPY --from=build /bifromq-k8s-*.jar /
 
 # The image: the jar alone, at a fixed path.
 FROM scratch
-COPY --from=build /src/target/bifromq-kubernetes-auth.jar /bifromq-kubernetes-auth.jar
+COPY --from=build /src/target/bifromq-k8s.jar /bifromq-k8s.jar

@@ -7,7 +7,7 @@ promises. CI runs it on every pull request; it takes a few minutes.
 
 ```bash
 livetest/run.sh                                         # builds the plugin from this checkout
-PLUGIN_IMAGE=ghcr.io/<owner>/bifromq-kubernetes-auth:<version> \
+PLUGIN_IMAGE=ghcr.io/<owner>/bifromq-k8s:<version> \
   livetest/run.sh                                       # tests a published image instead
 KEEP=1 livetest/run.sh                                  # leave the containers up to poke at
 livetest/run.sh clean                                   # remove them
@@ -47,7 +47,7 @@ status is 0 only when every check passes.
 ## What each part checks
 
 1. **The plugin loads**: the plugins folder holds only the plugin jar; the broker logs one plugin,
-   `bifromq-kubernetes-auth`, with `MqttLoginAuthProvider` as auth provider and
+   `bifromq-k8s`, with `MqttLoginAuthProvider` as auth provider and
    `MqttLoginClientBalancer` as client balancer; nothing names the demo plugin; the type exists
    only under the configured group; the first full read succeeded.
 5. **The JVM options reach the JVM**: each option is on PID 1's command line, and the broker logs

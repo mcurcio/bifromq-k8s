@@ -1,5 +1,5 @@
 {
-  "name": "bifromq-kubernetes-auth-release",
+  "name": "bifromq-k8s-release",
   "private": true,
   "description": "Release tooling only (semantic-release, see .releaserc.json); the plugin itself is Java (pom.xml)",
   "license": "Apache-2.0",

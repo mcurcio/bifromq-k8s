@@ -17,7 +17,7 @@ permissions:
 # Exact tool versions, one place each. Actions are pinned by full commit sha (tag in the comment).
 env:
   ACTIONLINT_VERSION: v1.7.12
-  IMAGE_NAME: bifromq-kubernetes-auth
+  IMAGE_NAME: bifromq-k8s
 
 jobs:
   # The image build runs every unit test (mvn verify in the Dockerfile's build stage); smoke.sh checks the image's

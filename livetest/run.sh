@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live test of bifromq-kubernetes-auth: the official BifroMQ image with the plugin image mounted as
+# Live test of bifromq-k8s: the official BifroMQ image with the plugin image mounted as
 # its plugins folder, a real Kubernetes API server (k3s) holding the MqttLogin type and objects,
 # and real MQTT clients (mosquitto). Needs only Docker; CI runs it on every pull request. See
 # README.md for what each check proves and how to read the results.
@@ -20,7 +20,7 @@ status_port=${STATUS_PORT:-19180}
 k3s_image=rancher/k3s:v1.36.7-k3s1@sha256:554a006738a9a290295ac4bcd3c14ec850e75da3bec7b112da4131d5f9ab202f
 broker_image=apache/bifromq:4.0.1-incubating@sha256:4f1e0f617d7666e4c218e8dfc9de4ca36fd6cd674c372017b5ec75e6b9fdfe95
 mqtt_image=eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9
-plugin_image=${PLUGIN_IMAGE:-bifromq-kubernetes-auth:livetest}
+plugin_image=${PLUGIN_IMAGE:-bifromq-k8s:livetest}
 
 net=bifromq-livetest
 k3s=livetest-k3s
@@ -29,7 +29,7 @@ tools=livetest-mqtt
 namespace=livetest
 # The type is installed under a group other than the default, the way the README says, and the
 # plugin is told that group: this tests the configurable group end to end.
-default_group=mqtt.mcurcio.github.io
+default_group=mqtt.frigidmedia.github.io
 group=mqtt.example.com
 # The broker JVM options under test, as the README's broker settings give them.
 check_interval=5
@@ -285,13 +285,13 @@ plugins=$(docker exec "$broker" ls /home/bifromq/plugins)
 loaded=$(docker exec "$broker" sh -c 'grep -h -E "Loaded plugin|Auth provider plugin type|Client balancer loaded|demo" logs/info.log logs/plugin.log' || true)
 printf 'plugins folder: %s\n%s\n' "$plugins" "$loaded" | evidence
 check "the plugins folder holds only the plugin jar (the image's demo jar is hidden)" \
-  test "$plugins" = bifromq-kubernetes-auth.jar
+  test "$plugins" = bifromq-k8s.jar
 check "exactly one plugin loaded" test "$(count "$loaded" 'Loaded plugin:')" = 1
-check "the plugin loaded is bifromq-kubernetes-auth" has "$loaded" 'Loaded plugin: bifromq-kubernetes-auth@'
+check "the plugin loaded is bifromq-k8s" has "$loaded" 'Loaded plugin: bifromq-k8s@'
 check "the auth provider is MqttLoginAuthProvider" \
-  has "$loaded" 'Auth provider plugin type: io\.github\.mcurcio\.bifromq\.kubernetesauth\.MqttLoginAuthProvider'
+  has "$loaded" 'Auth provider plugin type: io\.github\.frigidmedia\.bifromq\.k8s\.MqttLoginAuthProvider'
 check "the client balancer is MqttLoginClientBalancer" \
-  has "$loaded" 'Client balancer loaded: io\.github\.mcurcio\.bifromq\.kubernetesauth\.MqttLoginClientBalancer'
+  has "$loaded" 'Client balancer loaded: io\.github\.frigidmedia\.bifromq\.k8s\.MqttLoginClientBalancer'
 check "nothing from the demo plugin is named" lacks "$loaded" demo
 check "the type is installed only under the configured group $group" \
   test "$(kc get crd -o name | grep -c mqttlogins)" = 1

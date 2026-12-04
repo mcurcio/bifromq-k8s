@@ -1,4 +1,4 @@
-# bifromq-kubernetes-auth
+# bifromq-k8s
 
 A BifroMQ plugin that keeps MQTT logins and topic rights in Kubernetes: one MqttLogin object per
 login (client id, password SHA-256, fingerprint, rights stated as topic trees), watched by the
@@ -33,18 +33,18 @@ least 2, within 60 s) is held rather than applied, so a bad deploy cannot lock e
 
 ## Quickstart
 
-Each [release](https://github.com/mcurcio/bifromq-kubernetes-auth/releases) publishes:
+Each [release](https://github.com/frigidmedia/bifromq-k8s/releases) publishes:
 
 | What | Where |
 |---|---|
-| The image (holds only `/bifromq-kubernetes-auth.jar`; `linux/amd64`, `linux/arm64`) | `ghcr.io/mcurcio/bifromq-kubernetes-auth:<version>` |
+| The image (holds only `/bifromq-k8s.jar`; `linux/amd64`, `linux/arm64`) | `ghcr.io/frigidmedia/bifromq-k8s:<version>` |
 | The type definition (a CustomResourceDefinition) | release asset `mqttlogin-crd.yaml` |
-| The jar, and the checksums of both files | release assets `bifromq-kubernetes-auth-<version>.jar`, `SHA256SUMS` |
+| The jar, and the checksums of both files | release assets `bifromq-k8s-<version>.jar`, `SHA256SUMS` |
 
 1. Install the type (once per cluster; `<version>` is a release tag such as `v1.0.0`):
 
    ```bash
-   kubectl apply -f https://github.com/mcurcio/bifromq-kubernetes-auth/releases/download/<version>/mqttlogin-crd.yaml
+   kubectl apply -f https://github.com/frigidmedia/bifromq-k8s/releases/download/<version>/mqttlogin-crd.yaml
    ```
 
 2. Let the broker's service account read MqttLogin objects in its namespace:
@@ -74,7 +74,7 @@ default; a bad value stops the plugin at start with an error that names the key.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `MQTTLOGIN_API_GROUP` | `mqtt.mcurcio.github.io` | The API group of the MqttLogin type the plugin watches. Must match the installed type ([another group](#installing-under-another-group)). |
+| `MQTTLOGIN_API_GROUP` | `mqtt.frigidmedia.github.io` | The API group of the MqttLogin type the plugin watches. Must match the installed type ([another group](#installing-under-another-group)). |
 | `MQTTLOGIN_NAMESPACE` | the pod's own namespace (the service account's `namespace` file) | The namespace whose MqttLogin objects are the logins. Outside a pod, with no such file, it must be set. |
 | `MQTTLOGIN_TENANT_ID` | `default` | The BifroMQ tenant every accepted login gets. |
 | `MQTTLOGIN_STATUS_PORT` | `9180` | The port of `/ready` and `/metrics` (1-65535). |
@@ -85,7 +85,7 @@ service account in a cluster, else `KUBECONFIG` or `~/.kube/config`.
 ## The MqttLogin type
 
 [`deploy/mqttlogin-crd.yaml`](deploy/mqttlogin-crd.yaml) is the type's one definition; each
-release attaches it unchanged. Group `mqtt.mcurcio.github.io` (configurable), version `v1`,
+release attaches it unchanged. Group `mqtt.frigidmedia.github.io` (configurable), version `v1`,
 namespaced, kind `MqttLogin` (`kubectl get mqttlogins` shows each login's client id).
 
 | Field | Required | Meaning |
@@ -127,7 +127,7 @@ resources:
 patches:
   - target:
       kind: CustomResourceDefinition
-      name: mqttlogins.mqtt.mcurcio.github.io
+      name: mqttlogins.mqtt.frigidmedia.github.io
     patch: |-
       - op: replace
         path: /spec/group
@@ -145,8 +145,8 @@ The plugin sets none of the broker's settings; these go in the broker's own conf
 
 | Setting | Where | Value |
 |---|---|---|
-| `authProviderFQN` | `conf/standalone.yml` | `io.github.mcurcio.bifromq.kubernetesauth.MqttLoginAuthProvider` |
-| The client balancer | none | The broker loads `io.github.mcurcio.bifromq.kubernetesauth.MqttLoginClientBalancer` from the plugins folder by itself. It uses the first client balancer it finds, so install no other plugin that provides one. |
+| `authProviderFQN` | `conf/standalone.yml` | `io.github.frigidmedia.bifromq.k8s.MqttLoginAuthProvider` |
+| The client balancer | none | The broker loads `io.github.frigidmedia.bifromq.k8s.MqttLoginClientBalancer` from the plugins folder by itself. It uses the first client balancer it finds, so install no other plugin that provides one. |
 | `-Dclient_redirect_check_interval_seconds` | JVM option (`EXTRA_JVM_OPTS`) | How often, in seconds, the broker asks the client balancer about each open connection: the most a rotation or removal waits to end a session. The broker's default of 600 is slow; the example sets 10. |
 | `-DByPassPermCheckError=false` | JVM option (`EXTRA_JVM_OPTS`) | A permission check that fails denies instead of granting. |
 
@@ -181,10 +181,10 @@ Every labelled series exists from the start at 0.
 Everything builds in Docker; no Java or Maven is needed on the host.
 
 ```bash
-docker buildx build -t bifromq-kubernetes-auth .   # the image; runs every unit test
-scripts/smoke.sh bifromq-kubernetes-auth           # the image holds the jar and nothing else
-scripts/release-build.sh 0.0.0-dev                 # the release assets, into dist/
-livetest/run.sh                                    # the plugin in a real broker against k3s
+docker buildx build -t bifromq-k8s .  # the image; runs every unit test
+scripts/smoke.sh bifromq-k8s        # the image holds the jar and nothing else
+scripts/release-build.sh 0.0.0-dev  # the release assets, into dist/
+livetest/run.sh                     # the plugin in a real broker against k3s
 ```
 
 The [live test](livetest/README.md) runs the official broker with the plugin against a real
@@ -195,7 +195,7 @@ and an API outage end to end. CI runs all four on every pull request.
 
 The code is split so the decisions are plain Java with no Kubernetes or broker types:
 
-- `core` (`io.github.mcurcio.bifromq.kubernetesauth.core`): `Settings`, `LoginValidator` (the
+- `core` (`io.github.frigidmedia.bifromq.k8s.core`): `Settings`, `LoginValidator` (the
   type's rules, applied again), `LoginTable` (the table, its staleness and the mass-removal
   hold) and `TreeRule` (what a login may send and listen to).
 - `kube`: `LoginWatcher` (list and watch), `StatusServer` and `PluginMetrics`.

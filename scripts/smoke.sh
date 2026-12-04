@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Smoke test of a built plugin image (usage: scripts/smoke.sh <image>), run by CI on every build
 # and runnable locally:
-#   - the image holds exactly one file, /bifromq-kubernetes-auth.jar;
+#   - the image holds exactly one file, /bifromq-k8s.jar;
 #   - the jar's manifest names the plugin (Plugin-Id, Plugin-Class);
 #   - META-INF/extensions.idx names both extensions;
 #   - no package the broker supplies (or that must not load twice) is bundled.
 set -euo pipefail
 
 image=${1:?usage: smoke.sh <image>}
-want_id=bifromq-kubernetes-auth
-want_class=io.github.mcurcio.bifromq.kubernetesauth.MqttLoginPlugin
+want_id=bifromq-k8s
+want_class=io.github.frigidmedia.bifromq.k8s.MqttLoginPlugin
 want_extensions=(
-  io.github.mcurcio.bifromq.kubernetesauth.MqttLoginAuthProvider
-  io.github.mcurcio.bifromq.kubernetesauth.MqttLoginClientBalancer
+  io.github.frigidmedia.bifromq.k8s.MqttLoginAuthProvider
+  io.github.frigidmedia.bifromq.k8s.MqttLoginClientBalancer
 )
 # The broker's own (or not needed): slf4j, pf4j, the BifroMQ API, protobuf, micrometer, netty.
 forbidden='^(org/slf4j/|org/pf4j/|org/apache/bifromq/|com/google/protobuf/|io/micrometer/|io/netty/)'
@@ -33,12 +33,12 @@ docker export "$container" > "$work/fs.tar"
 files=$(tar -tf "$work/fs.tar" | grep -v -E '^(\./)?$|/$' | grep -v -E '^(\./)?(\.dockerenv|dev/|proc/|sys/|etc/(hostname|hosts|resolv\.conf|mtab))' || true)
 echo "image files:"
 echo "$files"
-if [ "$files" != "bifromq-kubernetes-auth.jar" ]; then
-  echo "FAIL: the image must hold exactly bifromq-kubernetes-auth.jar" >&2
+if [ "$files" != "bifromq-k8s.jar" ]; then
+  echo "FAIL: the image must hold exactly bifromq-k8s.jar" >&2
   exit 1
 fi
-tar -xf "$work/fs.tar" -C "$work" bifromq-kubernetes-auth.jar
-jar="$work/bifromq-kubernetes-auth.jar"
+tar -xf "$work/fs.tar" -C "$work" bifromq-k8s.jar
+jar="$work/bifromq-k8s.jar"
 
 manifest=$(unzip -p "$jar" META-INF/MANIFEST.MF | tr -d '\r')
 echo "$manifest"

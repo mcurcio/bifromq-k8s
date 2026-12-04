@@ -44,7 +44,7 @@
       {
         "assets": [
           { "path": "dist/mqttlogin-crd.yaml", "label": "mqttlogin-crd.yaml (the MqttLogin type definition)" },
-          { "path": "dist/bifromq-kubernetes-auth-*.jar" },
+          { "path": "dist/bifromq-k8s-*.jar" },
           { "path": "dist/SHA256SUMS" }
         ],
         "successCommentCondition": false,
