@@ -348,8 +348,9 @@ check "a granted read arrives (writer owns w1, reader reads w1)" \
   has "$(sub_logs reader-w1)" 'w1/a granted-read'
 
 for version in 3 5; do
+  if [ "$version" = 3 ]; then protocol=mqttv311; else protocol=5; fi
   # shellcheck disable=SC2016 # '$SYS/#' is a topic, not an expansion.
-  out=$(mq mosquitto_sub -d -h "$broker" -V "$([ $version = 3 ] && echo mqttv311 || echo 5)" \
+  out=$(mq mosquitto_sub -d -h "$broker" -V "$protocol" \
     -i reader -u reader -P "$(password reader)" -t '#' -t '$SYS/#' -t 'w1x/#' -W 3 2>&1) || true
   evidence <<<"$out"
   check "MQTT $version, listening on #, \$SYS/# and the sibling prefix w1x/# is refused" \

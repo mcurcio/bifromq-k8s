@@ -22,7 +22,7 @@ native='\.(so|jnilib|dll|dylib)$|^META-INF/native/'
 work=$(mktemp -d)
 container=""
 cleanup() {
-  [ -n "$container" ] && docker rm -f "$container" >/dev/null 2>&1 || true
+  if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
