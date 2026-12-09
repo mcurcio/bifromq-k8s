@@ -13,7 +13,7 @@ spec:
           value: "-Dclient_redirect_check_interval_seconds=10 -DByPassPermCheckError=false"
         # Optional: every key has a default (see the README's configuration table).
         - name: MQTTLOGIN_API_GROUP
-          value: mqtt.frigidmedia.github.io
+          value: mqtt.mcurcio.github.io
         - name: MQTTLOGIN_TENANT_ID
           value: default
       ports:
@@ -37,7 +37,7 @@ spec:
   volumes:
     - name: plugins
       image:
-        reference: ghcr.io/frigidmedia/bifromq-k8s:1.0.0
+        reference: ghcr.io/mcurcio/bifromq-k8s:1.0.0
         pullPolicy: IfNotPresent
     # A ConfigMap made from examples/bifromq-standalone.yml.
     - name: config

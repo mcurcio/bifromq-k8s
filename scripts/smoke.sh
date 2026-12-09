@@ -9,10 +9,10 @@ set -euo pipefail
 
 image=${1:?usage: smoke.sh <image>}
 want_id=bifromq-k8s
-want_class=io.github.frigidmedia.bifromq.k8s.MqttLoginPlugin
+want_class=io.github.mcurcio.bifromq.k8s.MqttLoginPlugin
 want_extensions=(
-  io.github.frigidmedia.bifromq.k8s.MqttLoginAuthProvider
-  io.github.frigidmedia.bifromq.k8s.MqttLoginClientBalancer
+  io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider
+  io.github.mcurcio.bifromq.k8s.MqttLoginClientBalancer
 )
 # The broker's own (or not needed): slf4j, pf4j, the BifroMQ API, protobuf, micrometer, netty.
 forbidden='^(org/slf4j/|org/pf4j/|org/apache/bifromq/|com/google/protobuf/|io/micrometer/|io/netty/)'

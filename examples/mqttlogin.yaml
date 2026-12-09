@@ -8,7 +8,7 @@
 #
 # Rights are topic trees. A tree is a topic prefix without wildcards; "inside a tree" means the
 # tree itself or anything under it after a '/'.
-apiVersion: mqtt.frigidmedia.github.io/v1
+apiVersion: mqtt.mcurcio.github.io/v1
 kind: MqttLogin
 metadata:
   name: sensor-1

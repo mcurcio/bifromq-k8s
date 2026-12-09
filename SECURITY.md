@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report a vulnerability privately through GitHub's
-[private vulnerability reporting](https://github.com/frigidmedia/bifromq-k8s/security/advisories/new)
+[private vulnerability reporting](https://github.com/mcurcio/bifromq-k8s/security/advisories/new)
 ("Report a vulnerability" on the repository's Security tab), not in a public issue. Include the
 version, what an attacker can do, and how to reproduce it.
 

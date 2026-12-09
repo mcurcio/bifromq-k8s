@@ -7,7 +7,7 @@
 #   -Dclient_redirect_check_interval_seconds=10  how often the broker asks the plugin about each
 #                                                open connection (the broker's default is 600)
 #   -DByPassPermCheckError=false                 a failed permission check denies, never grants
-authProviderFQN: "io.github.frigidmedia.bifromq.k8s.MqttLoginAuthProvider"
+authProviderFQN: "io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider"
 
 mqttServiceConfig:
   server:
