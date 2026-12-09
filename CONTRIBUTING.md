@@ -29,8 +29,8 @@ objects would break is a breaking change (below).
 Releases are automatic: every merge to `main` runs
 [semantic-release](https://semantic-release.gitbook.io/), which reads the
 [Conventional Commits](https://www.conventionalcommits.org/) since the last release, tags the
-version, writes the GitHub Release with its assets and notes, appends the notes to
-`CHANGELOG.md`, and publishes the image. Nobody tags or edits a version by hand; the version
+version, writes the GitHub Release with its assets and notes (the release notes are the
+changelog), and publishes the image. Nobody tags or edits a version by hand; the version
 lives only in the tag.
 
 | Commit type | Release |

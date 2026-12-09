@@ -1,9 +1,8 @@
 # Checks on every pull request and every push to main. On a push to main that passes them, the release job runs
 # semantic-release (.releaserc.json): Conventional Commit types decide the version, the tag holds it, and the release
-# notes go on the GitHub Release and into CHANGELOG.md. CHANGELOG.md is the only file the release commits back to main,
-# in a `chore(release): <version> [skip ci]` commit on top of the tested one, which the tag points at. The release
-# assets (the jar, the type definition, SHA256SUMS) are built by scripts/release-build.sh during the release, before
-# the CHANGELOG.md commit is pushed, and the release's image holds that same jar.
+# notes go on the GitHub Release. The release commits nothing back to main (changes to main land only by reviewed pull
+# request), so the tag points at the tested commit itself. The release assets (the jar, the type definition,
+# SHA256SUMS) are built by scripts/release-build.sh during the release, and the release's image holds that same jar.
 name: CI
 
 on:
@@ -77,11 +76,9 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
-    # contents: write is needed in dry-run too: semantic-release always checks push access. It also lets the git
-    # plugin push the CHANGELOG.md commit to main: semantic-release pushes with GITHUB_TOKEN through its own
-    # authenticated URL, so the checkout keeps persist-credentials: false. A branch protection rule or ruleset on main
-    # must let this workflow's GITHUB_TOKEN push that commit, or the release fails before it tags anything.
-    # A push made with GITHUB_TOKEN starts no workflow run, and the commit's [skip ci] says so as well.
+    # contents: write pushes the tag and writes the GitHub Release; semantic-release also checks push access before
+    # it does anything. It pushes the tag with GITHUB_TOKEN through its own authenticated URL, so the checkout keeps
+    # persist-credentials: false. A tag pushed with GITHUB_TOKEN starts no workflow run.
     # Comments, labels and failure issues are off in .releaserc.json, so no issues or pull-requests scope.
     permissions:
       contents: write
@@ -114,8 +111,8 @@ jobs:
           retention-days: 14
 
   # The image, pushed after the release job on every push to main: tagged `main` and `sha-<commit>`, and on a release
-  # also `<version>`. It is built from the commit the release tagged, checked out by the tag: the pushed commit itself,
-  # or the release commit on top of it that changes only CHANGELOG.md. On a release the jar is the release's asset
+  # also `<version>`. It is built from the commit the release tagged, checked out by the tag, which must be the pushed
+  # commit this run tested. On a release the jar is the release's asset
   # (checked against its SHA256SUMS); otherwise the build stage builds it natively, on $BUILDPLATFORM. Either way the
   # jar is the same for every platform and the final stage only copies it, so no emulation is needed.
   image:
@@ -131,30 +128,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release.outputs.tag || github.sha }}
-          # The tagged commit and its parent, for the check below.
-          fetch-depth: 2
           persist-credentials: false
-      # The checkout is the commit this run tested, or the release commit made directly on top of it whose only change
-      # is CHANGELOG.md. Anything else fails the job.
+      # The release tags the tested commit itself (it commits nothing back), so anything else fails the job.
       - name: The checkout is the commit this run tested
         env:
           TESTED: ${{ github.sha }}
         run: |
           built=$(git rev-parse HEAD)
-          if [ "$built" = "$TESTED" ]; then
-            exit 0
-          fi
-          parents=$(git rev-list --parents -n 1 "$built" | cut -d' ' -f2-)
-          if [ "$parents" != "$TESTED" ]; then
-            echo "::error::The release tag points at $built, whose parent is not the tested commit $TESTED"
+          if [ "$built" != "$TESTED" ]; then
+            echo "::error::The release tag points at $built, not the tested commit $TESTED"
             exit 1
           fi
-          changed=$(git diff --no-renames --name-only "$TESTED" "$built")
-          if [ "$changed" != CHANGELOG.md ]; then
-            echo "::error::The release commit $built must change only CHANGELOG.md; it changes: ${changed//$'\n'/ }"
-            exit 1
-          fi
-          echo "The release commit $built adds only CHANGELOG.md to the tested commit $TESTED."
       - name: Image name and version
         id: name
         env:
