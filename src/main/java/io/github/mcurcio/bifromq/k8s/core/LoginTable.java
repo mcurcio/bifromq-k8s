@@ -10,7 +10,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * The plugin's one table of logins, filled from MqttLogin objects by a list then watch. Checks read
@@ -126,6 +128,21 @@ public final class LoginTable {
     return snapshot.conflicting;
   }
 
+  /**
+   * Why each object that gives no rights gives none, by key (namespace/name): its broken rule, or the
+   * objects that claim the same client id. Never a password hash.
+   */
+  public Map<String, String> problems() {
+    return snapshot.problems;
+  }
+
+  /** True when an object with this key (namespace/name) is in the table, whatever it gives. */
+  public boolean holds(String objectKey) {
+    synchronized (lock) {
+      return objects.containsKey(objectKey);
+    }
+  }
+
   /** When a full read or a bookmark last confirmed the table. */
   public Optional<Instant> lastConfirmed() {
     return Optional.ofNullable(snapshot.lastConfirmed);
@@ -142,14 +159,16 @@ public final class LoginTable {
     Map<String, List<String>> keysByClient = new HashMap<>();
     Map<String, LoginRecord> recordByClient = new HashMap<>();
     Set<String> invalid = new TreeSet<>();
+    Map<String, String> problems = new TreeMap<>();
     objects.forEach(
         (key, validation) -> {
           if (validation instanceof Validation.Valid valid) {
             String clientId = valid.record().clientId();
             keysByClient.computeIfAbsent(clientId, c -> new ArrayList<>()).add(key);
             recordByClient.put(clientId, valid.record());
-          } else {
+          } else if (validation instanceof Validation.Invalid broken) {
             invalid.add(key);
+            problems.put(key, broken.reason());
           }
         });
     Map<String, LoginRecord> logins = new HashMap<>();
@@ -160,6 +179,12 @@ public final class LoginTable {
             logins.put(clientId, recordByClient.get(clientId));
           } else {
             conflicting.addAll(keys);
+            for (String key : keys) {
+              problems.put(
+                  key,
+                  "its clientId is also claimed by "
+                      + keys.stream().filter(k -> !k.equals(key)).sorted().collect(Collectors.joining(", ")));
+            }
           }
         });
     snapshot =
@@ -168,7 +193,8 @@ public final class LoginTable {
             state,
             lastConfirmed,
             Collections.unmodifiableSet(invalid),
-            Collections.unmodifiableSet(conflicting));
+            Collections.unmodifiableSet(conflicting),
+            Collections.unmodifiableMap(problems));
   }
 
   private record Snapshot(
@@ -176,12 +202,13 @@ public final class LoginTable {
       State state,
       Instant lastConfirmed,
       Set<String> invalid,
-      Set<String> conflicting) {
+      Set<String> conflicting,
+      Map<String, String> problems) {
 
-    static final Snapshot EMPTY = new Snapshot(Map.of(), State.NOT_READ, null, Set.of(), Set.of());
+    static final Snapshot EMPTY = new Snapshot(Map.of(), State.NOT_READ, null, Set.of(), Set.of(), Map.of());
 
     Snapshot withState(State newState, Instant newLastConfirmed) {
-      return new Snapshot(logins, newState, newLastConfirmed, invalid, conflicting);
+      return new Snapshot(logins, newState, newLastConfirmed, invalid, conflicting, problems);
     }
   }
 }

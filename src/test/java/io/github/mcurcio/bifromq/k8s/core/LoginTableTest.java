@@ -144,6 +144,20 @@ class LoginTableTest {
     assertEquals(Set.of(), table.conflictingObjects());
   }
 
+  @Test
+  void problemsNameTheReasonOrTheOtherClaims() {
+    Map<String, Map<String, Object>> read = objects("a", "b");
+    read.put("mqtt/a-copy", login("a"));
+    read.put("mqtt/bad", with(login("bad"), "acl", "x"));
+    table.replaceAll(read, at(0));
+    assertEquals(
+        Map.of(
+            "mqtt/a", "its clientId is also claimed by mqtt/a-copy",
+            "mqtt/a-copy", "its clientId is also claimed by mqtt/a",
+            "mqtt/bad", "acl is not a list"),
+        table.problems());
+  }
+
   // ---- stale -------------------------------------------------------------------------------
 
   @Test

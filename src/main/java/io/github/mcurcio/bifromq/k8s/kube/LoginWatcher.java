@@ -76,6 +76,7 @@ public final class LoginWatcher implements AutoCloseable {
   private final String namespace;
   private final LoginTable table;
   private final PluginMetrics metrics;
+  private final ProblemLog problems;
   private final Clock clock;
   private final Timing timing;
   private final BlockingQueue<Signal> signals = new LinkedBlockingQueue<>();
@@ -105,6 +106,7 @@ public final class LoginWatcher implements AutoCloseable {
     this.namespace = namespace;
     this.table = table;
     this.metrics = metrics;
+    this.problems = new ProblemLog(table, LOG::warn, LOG::info);
     this.clock = clock;
     this.timing = timing;
   }
@@ -159,9 +161,12 @@ public final class LoginWatcher implements AutoCloseable {
         resourceVersion = list.getMetadata().getResourceVersion();
         Map<String, Map<String, Object>> specs = new HashMap<>();
         for (GenericKubernetesResource item : list.getItems()) {
-          specs.put(key(item), spec(item));
+          if (!deleted(item)) {
+            specs.put(key(item), spec(item));
+          }
         }
         table.replaceAll(specs, clock.instant());
+        problems.update();
         metrics.fullRead(true);
       } catch (RuntimeException e) {
         metrics.fullRead(false);
@@ -228,9 +233,18 @@ public final class LoginWatcher implements AutoCloseable {
                 gate.apply(
                     () -> {
                       switch (action) {
-                        case ADDED, MODIFIED ->
+                        case ADDED, MODIFIED -> {
+                          if (deleted(resource)) {
+                            table.remove(key(resource));
+                          } else {
                             table.upsert(key(resource), spec(resource));
-                        case DELETED -> table.remove(key(resource));
+                          }
+                          problems.update();
+                        }
+                        case DELETED -> {
+                          table.remove(key(resource));
+                          problems.update();
+                        }
                         case BOOKMARK -> table.confirm(clock.instant());
                         case ERROR -> lost();
                       }
@@ -273,6 +287,14 @@ public final class LoginWatcher implements AutoCloseable {
   private Duration next(Duration backoff) {
     Duration doubled = backoff.multipliedBy(2);
     return doubled.compareTo(timing.backoffMax()) > 0 ? timing.backoffMax() : doubled;
+  }
+
+  /**
+   * True once the object's deletion was asked for: it counts as removed from then on, so a finalizer
+   * that holds the object back does not keep its login working.
+   */
+  private static boolean deleted(GenericKubernetesResource resource) {
+    return resource.getMetadata().getDeletionTimestamp() != null;
   }
 
   /** The object's key in the table: namespace/name. */

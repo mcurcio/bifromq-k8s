@@ -17,6 +17,7 @@ import io.github.mcurcio.bifromq.k8s.core.MutableClock;
 import io.github.mcurcio.bifromq.k8s.core.StartUp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -90,6 +91,14 @@ class LoginWatcherTest {
     return list;
   }
 
+  /** {@code clientId}'s object after its deletion was asked for, held back by a finalizer. */
+  private static GenericKubernetesResource terminating(String clientId, String resourceVersion) {
+    GenericKubernetesResource object = object(clientId, resourceVersion);
+    object.getMetadata().setFinalizers(List.of("example.com/hold"));
+    object.getMetadata().setDeletionTimestamp("2026-12-03T12:00:00Z");
+    return object;
+  }
+
   private static String watchPath(String resourceVersion) {
     return LIST_PATH + "?allowWatchBookmarks=true&resourceVersion=" + resourceVersion + "&watch=true";
   }
@@ -155,6 +164,32 @@ class LoginWatcherTest {
     await("bookmark", () -> table.lastConfirmed().orElseThrow().isAfter(firstConfirmed));
     assertEquals(LoginTable.State.CONFIRMED, table.state());
     assertEquals(1.0, fullReads("success"));
+  }
+
+  @Test
+  void anObjectBeingDeletedCountsAsRemoved() throws Exception {
+    GenericKubernetesResourceList read = list("10", "a", "b");
+    read.getItems().add(terminating("held", "10"));
+    server.expect().get().withPath(LIST_PATH).andReturn(200, read).once();
+    server
+        .expect()
+        .get()
+        .withPath(watchPath("10"))
+        .andUpgradeToWebSocket()
+        .open()
+        .waitFor(200)
+        .andEmit(new WatchEvent(terminating("a", "11"), "MODIFIED"))
+        .waitFor(OPEN_MS)
+        .andEmit(new WatchEvent(bookmark("12"), "BOOKMARK"))
+        .done()
+        .once();
+    start(FAST);
+
+    await("first read", table::firstReadDone);
+    assertTrue(table.lookup("held").isEmpty(), "in the full read");
+    await("a removed while its finalizer holds it", () -> table.lookup("a").isEmpty());
+    assertTrue(table.lookup("b").isPresent());
+    assertEquals(1.0, fullReads("success"), "by the watch event, not a later read");
   }
 
   @Test
