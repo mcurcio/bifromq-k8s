@@ -7,7 +7,10 @@ package io.github.mcurcio.bifromq.k8s.core;
  *   <li>Listen: a filter that lies inside a tree it owns or reads, or that equals the status topic
  *       of a tree it contributes to. Nothing starting with '$' ($share, $SYS).
  *   <li>Send: a plain topic (no '+', '#' or leading '$') inside a tree it owns, matching one of its
- *       command filters, or inside a tree it contributes to other than that tree's status topic.
+ *       command filters, or, in a tree it contributes to and other than that tree's status topic,
+ *       under its own node: {@code <tree>/<component>/<client id>} or below it (the Home Assistant
+ *       discovery layout {@code <prefix>/<component>/<node_id>/...}). An entry with {@code anyNode}
+ *       allows anywhere inside the tree instead.
  * </ul>
  *
  * <p>A filter lies inside a tree when it equals the tree or continues it after a '/': then every
@@ -67,7 +70,10 @@ public final class TreeRule {
       }
     }
     for (ContributeEntry contribute : login.contributes()) {
-      if (inside(contribute.tree(), topic) && !topic.equals(contribute.statusTopic())) {
+      if (!topic.equals(contribute.statusTopic())
+          && (contribute.anyNode()
+              ? inside(contribute.tree(), topic)
+              : underOwnNode(contribute.tree(), login.clientId(), topic))) {
         return true;
       }
     }
@@ -77,6 +83,21 @@ public final class TreeRule {
   /** {@code x} is {@code tree} itself or lies under it. */
   static boolean inside(String tree, String x) {
     return x.equals(tree) || x.startsWith(tree + LEVEL);
+  }
+
+  /**
+   * {@code topic} is {@code <tree>/<component>/<clientId>} or lies under it, for any one {@code
+   * component} level (the filter {@code <tree>/+/<clientId>/#}). Compared literally, never built
+   * into a filter, so no character of the client id can act as a wildcard.
+   */
+  static boolean underOwnNode(String tree, String clientId, String topic) {
+    String treePrefix = tree + LEVEL;
+    if (!topic.startsWith(treePrefix)) {
+      return false;
+    }
+    String afterTree = topic.substring(treePrefix.length());
+    int componentEnd = afterTree.indexOf(LEVEL);
+    return componentEnd >= 0 && inside(clientId, afterTree.substring(componentEnd + 1));
   }
 
   /**

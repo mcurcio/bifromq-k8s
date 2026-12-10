@@ -229,8 +229,8 @@ public final class LoginWatcher implements AutoCloseable {
                     () -> {
                       switch (action) {
                         case ADDED, MODIFIED ->
-                            table.upsert(key(resource), spec(resource), clock.instant());
-                        case DELETED -> table.remove(key(resource), clock.instant());
+                            table.upsert(key(resource), spec(resource));
+                        case DELETED -> table.remove(key(resource));
                         case BOOKMARK -> table.confirm(clock.instant());
                         case ERROR -> lost();
                       }

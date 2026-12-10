@@ -187,7 +187,7 @@ class LoginWatcherTest {
 
     await("confirmed again", () -> table.state() == LoginTable.State.CONFIRMED && table.lookup("c").isPresent());
     assertTrue(table.lookup("a").isPresent());
-    // b left: a single removal is not held.
+    // b left the re-read: its login is gone.
     assertTrue(table.lookup("b").isEmpty());
     assertEquals(2.0, fullReads("success"));
   }

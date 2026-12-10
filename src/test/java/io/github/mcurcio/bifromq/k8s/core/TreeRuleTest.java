@@ -2,6 +2,7 @@ package io.github.mcurcio.bifromq.k8s.core;
 
 import static io.github.mcurcio.bifromq.k8s.core.Specs.command;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.contribute;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.contributeAnyNode;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -67,12 +68,11 @@ class TreeRuleTest {
     LoginRecord odd =
         new LoginRecord(
             "odd",
-            Specs.sha256("x"),
-            Specs.fingerprint("x"),
+            PasswordHash.parse(Specs.passwordHash("x")),
             List.of("$SYS"),
             List.of("$share"),
             List.of(),
-            List.of(new ContributeEntry("$q", "$q/status")));
+            List.of(new ContributeEntry("$q", "$q/status", true)));
     assertFalse(TreeRule.mayListen(odd, "$SYS"));
     assertFalse(TreeRule.mayListen(odd, "$SYS/#"));
     assertFalse(TreeRule.mayListen(odd, "$share/g/x"));
@@ -125,12 +125,55 @@ class TreeRuleTest {
   }
 
   @Test
-  void sendIntoContributedTreeExceptStatus() {
+  void sendIntoContributedTreeUnderItsOwnNodeOnly() {
+    // <tree>/<component>/<client id>/#: the Home Assistant discovery layout, node_id = client id.
     assertTrue(TreeRule.maySend(lamp(), "hub/light/lamp/config"));
-    assertTrue(TreeRule.maySend(lamp(), "hub"));
+    assertTrue(TreeRule.maySend(lamp(), "hub/light/lamp/main/config"));
+    assertTrue(TreeRule.maySend(lamp(), "hub/sensor/lamp"));
+    // Another node's entries, the tree itself, and topics too short to hold a node are refused.
+    assertFalse(TreeRule.maySend(lamp(), "hub/light/heater/config"));
+    assertFalse(TreeRule.maySend(lamp(), "hub/light/lampx/config"));
+    assertFalse(TreeRule.maySend(lamp(), "hub/lamp/config"));
+    assertFalse(TreeRule.maySend(lamp(), "hub/lamp"));
+    assertFalse(TreeRule.maySend(lamp(), "hub/light"));
+    assertFalse(TreeRule.maySend(lamp(), "hub"));
+    assertFalse(TreeRule.maySend(lamp(), "hub/light/x/lamp/config"));
     assertFalse(TreeRule.maySend(lamp(), "hub/status"));
-    assertTrue(TreeRule.maySend(lamp(), "hub/status/x"));
-    assertFalse(TreeRule.maySend(lamp(), "hubx/a"));
+    assertFalse(TreeRule.maySend(lamp(), "hubx/light/lamp/config"));
+  }
+
+  @Test
+  void ownNodeNeverSendsToTheStatusTopic() {
+    Map<String, Object> spec = login("status");
+    spec.put("contributes", List.of(contribute("hub", "hub/x/status")));
+    LoginRecord r = Specs.record(spec);
+    assertFalse(TreeRule.maySend(r, "hub/x/status"));
+    assertTrue(TreeRule.maySend(r, "hub/x/status/config"));
+  }
+
+  @Test
+  void ownNodeMatchesAClientIdWithLevelsLiterally() {
+    Map<String, Object> spec = login("dev/kitchen");
+    spec.put("contributes", List.of(contribute("hub", "hub/status")));
+    LoginRecord r = Specs.record(spec);
+    assertTrue(TreeRule.maySend(r, "hub/light/dev/kitchen/config"));
+    assertFalse(TreeRule.maySend(r, "hub/light/dev/config"));
+    assertFalse(TreeRule.maySend(r, "hub/light/dev/kitchenx/config"));
+  }
+
+  @Test
+  void anyNodeSendsAnywhereInTheTreeExceptStatus() {
+    Map<String, Object> spec = login("bridge");
+    spec.put("contributes", List.of(contributeAnyNode("hub", "hub/status")));
+    LoginRecord bridge = Specs.record(spec);
+    assertTrue(TreeRule.maySend(bridge, "hub/light/0x1234/config"));
+    assertTrue(TreeRule.maySend(bridge, "hub/light/lamp/config"));
+    assertTrue(TreeRule.maySend(bridge, "hub"));
+    assertTrue(TreeRule.maySend(bridge, "hub/status/x"));
+    assertFalse(TreeRule.maySend(bridge, "hub/status"));
+    assertFalse(TreeRule.maySend(bridge, "hubx/a"));
+    assertTrue(TreeRule.mayListen(bridge, "hub/status"));
+    assertFalse(TreeRule.mayListen(bridge, "hub/#"));
   }
 
   @Test

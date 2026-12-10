@@ -17,8 +17,7 @@ import java.util.regex.Pattern;
 public final class LoginValidator {
 
   public static final String FIELD_CLIENT_ID = "clientId";
-  public static final String FIELD_PASSWORD_SHA256 = "passwordSha256";
-  public static final String FIELD_FINGERPRINT = "fingerprint";
+  public static final String FIELD_PASSWORD_HASH = "passwordHash";
   public static final String FIELD_OWNS = "owns";
   public static final String FIELD_READS = "reads";
   public static final String FIELD_COMMANDS = "commands";
@@ -26,17 +25,17 @@ public final class LoginValidator {
   public static final String FIELD_TREE = "tree";
   public static final String FIELD_TOPICS = "topics";
   public static final String FIELD_STATUS_TOPIC = "statusTopic";
+  public static final String FIELD_ANY_NODE = "anyNode";
 
   /** The spec's required fields. */
   public static final Set<String> REQUIRED_FIELDS =
-      Set.of(FIELD_CLIENT_ID, FIELD_PASSWORD_SHA256, FIELD_FINGERPRINT);
+      Set.of(FIELD_CLIENT_ID, FIELD_PASSWORD_HASH);
 
   /** Every field the spec may hold. */
   public static final Set<String> KNOWN_FIELDS =
       Set.of(
           FIELD_CLIENT_ID,
-          FIELD_PASSWORD_SHA256,
-          FIELD_FINGERPRINT,
+          FIELD_PASSWORD_HASH,
           FIELD_OWNS,
           FIELD_READS,
           FIELD_COMMANDS,
@@ -45,16 +44,16 @@ public final class LoginValidator {
   /** Every field (all required) of a {@code commands[]} entry. */
   public static final Set<String> COMMAND_FIELDS = Set.of(FIELD_TREE, FIELD_TOPICS);
 
-  /** Every field (all required) of a {@code contributes[]} entry. */
-  public static final Set<String> CONTRIBUTE_FIELDS = Set.of(FIELD_TREE, FIELD_STATUS_TOPIC);
+  /** Every field of a {@code contributes[]} entry. */
+  public static final Set<String> CONTRIBUTE_FIELDS =
+      Set.of(FIELD_TREE, FIELD_STATUS_TOPIC, FIELD_ANY_NODE);
+
+  /** The required fields of a {@code contributes[]} entry ({@code anyNode} defaults to false). */
+  public static final Set<String> CONTRIBUTE_REQUIRED_FIELDS = Set.of(FIELD_TREE, FIELD_STATUS_TOPIC);
 
   public static final String CLIENT_ID_PATTERN = "^[^+#]+$";
   public static final int CLIENT_ID_MIN_LENGTH = 1;
   public static final int CLIENT_ID_MAX_LENGTH = 128;
-
-  /** passwordSha256 and fingerprint: 64 lowercase hex digits. */
-  public static final String HEX64_PATTERN = "^[0-9a-f]{64}$";
-  public static final int HEX64_LENGTH = 64;
 
   /** A tree (owns[], reads[], a command or contribute tree, a status topic): no wildcard, no '$'. */
   public static final String TREE_PATTERN = "^[^+#$/]+(/[^+#$/]+)*$";
@@ -84,7 +83,7 @@ public final class LoginValidator {
   public static final Set<String> CEL_RULES = Set.of(COMMAND_CEL_RULE, CONTRIBUTE_CEL_RULE);
 
   private static final Pattern CLIENT_ID = Pattern.compile(CLIENT_ID_PATTERN);
-  private static final Pattern HEX64 = Pattern.compile(HEX64_PATTERN);
+  private static final Pattern PASSWORD_HASH = Pattern.compile(PasswordHash.PATTERN);
   private static final Pattern TREE = Pattern.compile(TREE_PATTERN);
   private static final Pattern COMMAND_TOPIC = Pattern.compile(COMMAND_TOPIC_PATTERN);
 
@@ -114,20 +113,19 @@ public final class LoginValidator {
             CLIENT_ID,
             CLIENT_ID_MIN_LENGTH,
             CLIENT_ID_MAX_LENGTH);
-    String passwordSha256 =
-        string(
-            spec.get(FIELD_PASSWORD_SHA256),
-            FIELD_PASSWORD_SHA256,
-            HEX64,
-            HEX64_LENGTH,
-            HEX64_LENGTH);
-    String fingerprint =
-        string(spec.get(FIELD_FINGERPRINT), FIELD_FINGERPRINT, HEX64, HEX64_LENGTH, HEX64_LENGTH);
+    PasswordHash passwordHash =
+        PasswordHash.parse(
+            string(
+                spec.get(FIELD_PASSWORD_HASH),
+                FIELD_PASSWORD_HASH,
+                PASSWORD_HASH,
+                PasswordHash.LENGTH,
+                PasswordHash.LENGTH));
     List<String> owns = treeSet(spec, FIELD_OWNS, MAX_OWNS);
     List<String> reads = treeSet(spec, FIELD_READS, MAX_READS);
     List<CommandEntry> commands = commands(spec);
     List<ContributeEntry> contributes = contributes(spec);
-    return new LoginRecord(clientId, passwordSha256, fingerprint, owns, reads, commands, contributes);
+    return new LoginRecord(clientId, passwordHash, owns, reads, commands, contributes);
   }
 
   private static List<String> treeSet(Map<String, Object> spec, String field, int max) {
@@ -191,7 +189,7 @@ public final class LoginValidator {
     for (int i = 0; i < items.size(); i++) {
       String where = FIELD_CONTRIBUTES + "[" + i + "]";
       Map<String, Object> entry = map(items.get(i), where);
-      requireOnlyFields(entry, CONTRIBUTE_FIELDS, CONTRIBUTE_FIELDS, where);
+      requireOnlyFields(entry, CONTRIBUTE_FIELDS, CONTRIBUTE_REQUIRED_FIELDS, where);
       String tree = tree(entry.get(FIELD_TREE), where + "." + FIELD_TREE);
       String statusTopic = tree(entry.get(FIELD_STATUS_TOPIC), where + "." + FIELD_STATUS_TOPIC);
       // CONTRIBUTE_CEL_RULE
@@ -199,11 +197,22 @@ public final class LoginValidator {
         throw new InvalidSpec(
             where + ": status topic '" + statusTopic + "' is outside tree '" + tree + "'");
       }
+      boolean anyNode = optionalBoolean(entry, FIELD_ANY_NODE, where);
       trees.add(tree);
-      contributes.add(new ContributeEntry(tree, statusTopic));
+      contributes.add(new ContributeEntry(tree, statusTopic, anyNode));
     }
     requireUnique(trees, FIELD_CONTRIBUTES + "[].tree");
     return contributes;
+  }
+
+  private static boolean optionalBoolean(Map<String, Object> object, String field, String where) {
+    if (!object.containsKey(field)) {
+      return false;
+    }
+    if (!(object.get(field) instanceof Boolean b)) {
+      throw new InvalidSpec(where + "." + field + " is not a boolean");
+    }
+    return b;
   }
 
   private static String tree(Object value, String where) {

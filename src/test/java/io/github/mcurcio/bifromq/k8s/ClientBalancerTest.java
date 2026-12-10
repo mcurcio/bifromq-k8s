@@ -2,8 +2,9 @@ package io.github.mcurcio.bifromq.k8s;
 
 import static io.github.mcurcio.bifromq.k8s.TestContexts.metric;
 import static io.github.mcurcio.bifromq.k8s.TestContexts.session;
-import static io.github.mcurcio.bifromq.k8s.core.Specs.fingerprint;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.passwordHash;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.stamp;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.with;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -18,7 +19,7 @@ import org.junit.jupiter.api.Test;
 class ClientBalancerTest {
 
   private static final Instant T0 = Instant.parse("2026-12-03T12:00:00Z");
-  private static final String FP = fingerprint("1");
+  private static final String FP = stamp("pw-a");
   private static final Optional<Redirection> CLOSE = Optional.of(new Redirection(false, Optional.empty()));
 
   private MqttLoginContext context;
@@ -52,7 +53,7 @@ class ClientBalancerTest {
   @Test
   void aRemovedLoginCloses() {
     read("a", "b", "c", "d");
-    context.table().remove("mqtt/a", T0.plusSeconds(1));
+    context.table().remove("mqtt/a");
     assertEquals(CLOSE, balancer.needRedirect(session("a", FP)));
     assertEquals(1.0, metric(context.metrics(), "mqtt_login_disconnects_total{reason=\"removed\"}"));
   }
@@ -60,28 +61,29 @@ class ClientBalancerTest {
   @Test
   void aRotatedLoginCloses() {
     read("a", "b");
-    context.table().upsert("mqtt/a", with(login("a"), "fingerprint", fingerprint("2")), T0.plusSeconds(1));
+    context.table().upsert("mqtt/a", with(login("a"), "passwordHash", passwordHash("new")));
     assertEquals(CLOSE, balancer.needRedirect(session("a", FP)));
-    assertEquals(Optional.empty(), balancer.needRedirect(session("a", fingerprint("2"))));
+    assertEquals(Optional.empty(), balancer.needRedirect(session("a", stamp("new"))));
     assertEquals(1.0, metric(context.metrics(), "mqtt_login_disconnects_total{reason=\"rotated\"}"));
   }
 
   @Test
   void aStaleTableClosesNothing() {
     read("a", "b", "c", "d");
-    context.table().remove("mqtt/a", T0.plusSeconds(1));
+    context.table().remove("mqtt/a");
     context.table().markStale();
     assertEquals(Optional.empty(), balancer.needRedirect(session("a", FP)));
-    assertEquals(Optional.empty(), balancer.needRedirect(session("b", fingerprint("other"))));
+    assertEquals(Optional.empty(), balancer.needRedirect(session("b", stamp("other"))));
   }
 
   @Test
-  void aHeldRemovalIsNeverClosed() {
+  void removingEveryLoginClosesEveryConnection() {
     read("a", "b");
-    context.table().remove("mqtt/a", T0.plusSeconds(1));
-    context.table().remove("mqtt/b", T0.plusSeconds(2));
-    assertEquals(java.util.Set.of("b"), context.table().heldRemovals());
-    assertEquals(Optional.empty(), balancer.needRedirect(session("b", FP)));
+    context.table().remove("mqtt/a");
+    context.table().remove("mqtt/b");
+    assertEquals(CLOSE, balancer.needRedirect(session("a", FP)));
+    assertEquals(CLOSE, balancer.needRedirect(session("b", stamp("pw-b"))));
+    assertEquals(2.0, metric(context.metrics(), "mqtt_login_disconnects_total{reason=\"removed\"}"));
   }
 
   @Test

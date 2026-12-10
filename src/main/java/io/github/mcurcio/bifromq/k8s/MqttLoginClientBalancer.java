@@ -13,9 +13,9 @@ import org.pf4j.Extension;
 /**
  * The disconnect check. BifroMQ asks it about every open connection at a fixed interval, on the
  * connection's event loop; it reads only the table. It answers "close it" when the session's login
- * is gone from the table or its fingerprint changed, and only while the table is confirmed: before
- * the first read and while stale it never closes anything. A held removal keeps its record, so it
- * is never closed. An error answers "keep it" and is counted.
+ * is gone from the table (its object was deleted) or its session stamp changed (a new password), and
+ * only while the table is confirmed: before the first read and while stale it never closes anything.
+ * An error answers "keep it" and is counted.
  */
 @Extension
 public final class MqttLoginClientBalancer implements IClientBalancer {
@@ -43,8 +43,8 @@ public final class MqttLoginClientBalancer implements IClientBalancer {
         metrics.disconnect(Disconnect.REMOVED);
         return CLOSE;
       }
-      String stamped = client.getMetadataOrDefault(MqttLoginAuthProvider.FINGERPRINT_ATTR, null);
-      if (!login.get().fingerprint().equals(stamped)) {
+      String stamped = client.getMetadataOrDefault(MqttLoginAuthProvider.SESSION_STAMP_ATTR, null);
+      if (!login.get().sessionStamp().equals(stamped)) {
         metrics.disconnect(Disconnect.ROTATED);
         return CLOSE;
       }

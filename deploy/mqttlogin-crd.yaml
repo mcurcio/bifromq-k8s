@@ -1,5 +1,5 @@
-# The MqttLogin type: one object per MQTT login (client id, password SHA-256, fingerprint, and
-# rights stated as topic trees), read by the bifromq-k8s broker plugin.
+# The MqttLogin type: one object per MQTT login (client id, password hash, and rights stated as
+# topic trees), read by the bifromq-k8s broker plugin.
 #
 # This file is the type's one definition; each release attaches it unchanged as
 # mqttlogin-crd.yaml. To install it under another API group, change spec.group and metadata.name
@@ -69,9 +69,12 @@ spec:
                 - tree
                 x-kubernetes-list-type: map
               contributes:
-                description: 'Shared trees this login contributes to: it may send anywhere in one except its status topic, and listen on that status topic.'
+                description: 'Shared trees this login contributes to: it may listen on a tree''s status topic, and send (never to the status topic) under its own node, <tree>/<component>/<clientId> and below (the Home Assistant discovery layout <prefix>/<component>/<node_id>/...), or anywhere in the tree with anyNode.'
                 items:
                   properties:
+                    anyNode:
+                      description: 'Send anywhere in the tree, not only under this login''s own node: for a bridge whose devices each publish under their own node id. Default false.'
+                      type: boolean
                     statusTopic:
                       maxLength: 256
                       minLength: 1
@@ -94,12 +97,6 @@ spec:
                 x-kubernetes-list-map-keys:
                 - tree
                 x-kubernetes-list-type: map
-              fingerprint:
-                description: Opaque; changes exactly when the login's password or client id changes. A session stamped with another fingerprint is ended.
-                maxLength: 64
-                minLength: 64
-                pattern: ^[0-9a-f]{64}$
-                type: string
               owns:
                 description: 'Trees this login owns: it may send and listen anywhere in them.'
                 items:
@@ -110,11 +107,11 @@ spec:
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: set
-              passwordSha256:
-                description: Lowercase hex SHA-256 of the login's password (UTF-8).
-                maxLength: 64
-                minLength: 64
-                pattern: ^[0-9a-f]{64}$
+              passwordHash:
+                description: 'The login''s password hash, <algorithm>:<lowercase hex>. Accepted today: sha256:<SHA-256 of the UTF-8 password>. A new hash ends the login''s open sessions.'
+                maxLength: 71
+                minLength: 71
+                pattern: ^sha256:[0-9a-f]{64}$
                 type: string
               reads:
                 description: Trees this login may listen to anywhere.
@@ -128,8 +125,7 @@ spec:
                 x-kubernetes-list-type: set
             required:
             - clientId
-            - passwordSha256
-            - fingerprint
+            - passwordHash
             type: object
         required:
         - spec

@@ -22,17 +22,21 @@ public final class Specs {
     }
   }
 
-  /** A 64-hex fingerprint derived from a short tag. */
-  public static String fingerprint(String tag) {
-    return sha256("fp:" + tag);
+  /** The passwordHash of {@code password}: "sha256:" and its SHA-256 in lowercase hex. */
+  public static String passwordHash(String password) {
+    return "sha256:" + sha256(password);
   }
 
-  /** A valid spec with no rights; password "pw-" + clientId, fingerprint of "1". */
+  /** The session stamp a login with {@code password} gets. */
+  public static String stamp(String password) {
+    return PasswordHash.parse(passwordHash(password)).sessionStamp();
+  }
+
+  /** A valid spec with no rights; password "pw-" + clientId. */
   public static Map<String, Object> login(String clientId) {
     Map<String, Object> spec = new LinkedHashMap<>();
     spec.put("clientId", clientId);
-    spec.put("passwordSha256", sha256("pw-" + clientId));
-    spec.put("fingerprint", fingerprint("1"));
+    spec.put("passwordHash", passwordHash("pw-" + clientId));
     return spec;
   }
 
@@ -60,6 +64,11 @@ public final class Specs {
     entry.put("tree", tree);
     entry.put("statusTopic", statusTopic);
     return entry;
+  }
+
+  /** A contributes entry with {@code anyNode: true}. */
+  public static Map<String, Object> contributeAnyNode(String tree, String statusTopic) {
+    return with(contribute(tree, statusTopic), "anyNode", true);
   }
 
   public static LoginRecord record(Map<String, Object> spec) {

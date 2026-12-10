@@ -7,9 +7,6 @@ import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics;
 import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics.Action;
 import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics.AuthRefusal;
 import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics.PermissionRefusal;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -30,10 +27,10 @@ import org.pf4j.Extension;
  *
  * <ul>
  *   <li>A login needs a username and password, a client id equal to the username, a known login
- *       and a password whose SHA-256 equals its check value. It is stamped with the login's
- *       fingerprint ({@link #FINGERPRINT_ATTR}) and given the configured tenant ({@code
- *       MQTTLOGIN_TENANT_ID}).
- *   <li>A check needs the session's login in the table with the same fingerprint, then the tree
+ *       and a password that matches its {@code passwordHash}. It is stamped with the login's session
+ *       stamp ({@link #SESSION_STAMP_ATTR}, derived from the password hash) and given the configured
+ *       tenant ({@code MQTTLOGIN_TENANT_ID}).
+ *   <li>A check needs the session's login in the table with the same session stamp, then the tree
  *       rule: send for publish, listen for subscribe (delivery is re-asked as a subscribe).
  *       Unsubscribe is always granted.
  *   <li>Fails closed: an error is a Reject{Error} or a Denied, never a grant.
@@ -44,11 +41,9 @@ import org.pf4j.Extension;
 @Extension
 public final class MqttLoginAuthProvider implements IAuthProvider {
 
-  public static final String FINGERPRINT_ATTR = "mqttlogin.fp";
+  public static final String SESSION_STAMP_ATTR = "mqttlogin.stamp";
   /** The ClientInfo metadata key BifroMQ writes the auth result's userId under. */
   static final String USER_ID_KEY = "userId";
-
-  private static final HexFormat HEX = HexFormat.of();
 
   private final MqttLoginContext context;
   private final LoginTable table;
@@ -69,7 +64,7 @@ public final class MqttLoginAuthProvider implements IAuthProvider {
     }
   }
 
-  private MQTT3AuthResult authenticate(MQTT3AuthData authData) throws NoSuchAlgorithmException {
+  private MQTT3AuthResult authenticate(MQTT3AuthData authData) {
     if (!table.firstReadDone()) {
       return refuse(AuthRefusal.NOT_READY, Reject.Code.Error);
     }
@@ -88,9 +83,7 @@ public final class MqttLoginAuthProvider implements IAuthProvider {
     if (login.isEmpty()) {
       return refuse(AuthRefusal.UNKNOWN_LOGIN, Reject.Code.BadPass);
     }
-    byte[] given = MessageDigest.getInstance("SHA-256").digest(authData.getPassword().toByteArray());
-    byte[] expected = HEX.parseHex(login.get().passwordSha256());
-    if (!MessageDigest.isEqual(given, expected)) {
+    if (!login.get().passwordHash().matches(authData.getPassword().toByteArray())) {
       return refuse(AuthRefusal.BAD_PASSWORD, Reject.Code.BadPass);
     }
     return MQTT3AuthResult.newBuilder()
@@ -98,7 +91,7 @@ public final class MqttLoginAuthProvider implements IAuthProvider {
             Ok.newBuilder()
                 .setTenantId(context.settings().tenantId())
                 .setUserId(username)
-                .putAttrs(FINGERPRINT_ATTR, login.get().fingerprint()))
+                .putAttrs(SESSION_STAMP_ATTR, login.get().sessionStamp()))
         .build();
   }
 
@@ -131,7 +124,7 @@ public final class MqttLoginAuthProvider implements IAuthProvider {
       if (login.isEmpty()) {
         return CompletableFuture.completedFuture(denied(label, PermissionRefusal.UNKNOWN_LOGIN));
       }
-      if (!login.get().fingerprint().equals(client.getMetadataOrDefault(FINGERPRINT_ATTR, null))) {
+      if (!login.get().sessionStamp().equals(client.getMetadataOrDefault(SESSION_STAMP_ATTR, null))) {
         return CompletableFuture.completedFuture(denied(label, PermissionRefusal.ROTATED));
       }
       boolean allowed =

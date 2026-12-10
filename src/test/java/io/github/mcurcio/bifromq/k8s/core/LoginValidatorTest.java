@@ -2,6 +2,7 @@ package io.github.mcurcio.bifromq.k8s.core;
 
 import static io.github.mcurcio.bifromq.k8s.core.Specs.command;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.contribute;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.contributeAnyNode;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.with;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.without;
@@ -32,13 +33,16 @@ class LoginValidatorTest {
     spec.put("owns", List.of("hub"));
     spec.put("reads", List.of("devices", "camera/events"));
     spec.put("commands", List.of(command("bridge", "bridge/+/set", "bridge/#")));
-    spec.put("contributes", List.of(contribute("hub", "hub/status")));
+    spec.put("contributes", List.of(contribute("hub", "hub/status"), contributeAnyNode("zb", "zb/status")));
     LoginRecord r = Specs.record(spec);
     assertEquals("ctl", r.clientId());
+    assertEquals(PasswordHash.parse(Specs.passwordHash("pw-ctl")), r.passwordHash());
     assertEquals(List.of("hub"), r.owns());
     assertEquals(List.of("devices", "camera/events"), r.reads());
     assertEquals(List.of(new CommandEntry("bridge", List.of("bridge/+/set", "bridge/#"))), r.commands());
-    assertEquals(List.of(new ContributeEntry("hub", "hub/status")), r.contributes());
+    assertEquals(
+        List.of(new ContributeEntry("hub", "hub/status", false), new ContributeEntry("zb", "zb/status", true)),
+        r.contributes());
   }
 
   @Test
@@ -88,15 +92,30 @@ class LoginValidatorTest {
     valid(with(login("a"), "clientId", "dev/kitchen$1"));
   }
 
-  @ParameterizedTest
-  @ValueSource(strings = {"passwordSha256", "fingerprint"})
-  void hexFields(String field) {
-    invalid(with(login("a"), field, "A".repeat(64)));
-    invalid(with(login("a"), field, "a".repeat(63)));
-    invalid(with(login("a"), field, "a".repeat(65)));
-    invalid(with(login("a"), field, "g".repeat(64)));
-    invalid(with(login("a"), field, "a".repeat(64) + "\n"));
-    invalid(with(login("a"), field, 7));
+  @Test
+  void passwordHashIsSha256Hex() {
+    valid(with(login("a"), "passwordHash", "sha256:" + "a".repeat(64)));
+    for (String bad :
+        List.of(
+            "a".repeat(64),
+            "sha256:" + "A".repeat(64),
+            "sha256:" + "a".repeat(63),
+            "sha256:" + "a".repeat(65),
+            "sha256:" + "g".repeat(64),
+            "sha256:" + "a".repeat(64) + "\n",
+            "SHA256:" + "a".repeat(64),
+            "sha512:" + "a".repeat(64),
+            "sha512:" + "a".repeat(128),
+            "bcrypt:" + "a".repeat(64))) {
+      invalid(with(login("a"), "passwordHash", bad));
+    }
+    invalid(with(login("a"), "passwordHash", 7));
+  }
+
+  @Test
+  void theOldFieldsAreUnknown() {
+    invalid(with(login("a"), "passwordSha256", "a".repeat(64)));
+    invalid(with(login("a"), "fingerprint", "a".repeat(64)));
   }
 
   @ParameterizedTest
@@ -164,6 +183,13 @@ class LoginValidatorTest {
     invalid(with(login("a"), "contributes", List.of(contribute("ctl", "ctl/+"))));
     invalid(with(login("a"), "contributes", List.of(contribute("ctl", "ctl/s"), contribute("ctl", "ctl/t"))));
     invalid(with(login("a"), "contributes", List.of(without(contribute("ctl", "ctl/s"), "statusTopic"))));
+    // anyNode: optional, a boolean, false when missing.
+    valid(with(login("a"), "contributes", List.of(contributeAnyNode("ctl", "ctl/s"))));
+    valid(with(login("a"), "contributes", List.of(with(contribute("ctl", "ctl/s"), "anyNode", false))));
+    invalid(with(login("a"), "contributes", List.of(with(contribute("ctl", "ctl/s"), "anyNode", "true"))));
+    invalid(with(login("a"), "contributes", List.of(with(contribute("ctl", "ctl/s"), "anyNode", 1))));
+    assertEquals(false, Specs.record(with(login("a"), "contributes", List.of(contribute("ctl", "ctl/s"))))
+        .contributes().get(0).anyNode());
     List<Object> many = new ArrayList<>();
     for (int i = 0; i <= LoginValidator.MAX_CONTRIBUTES; i++) {
       many.add(contribute("t" + i, "t" + i + "/s"));

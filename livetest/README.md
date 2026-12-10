@@ -57,14 +57,18 @@ status is 0 only when every check passes.
    trees refused (MQTT 5: PUBACK 135; MQTT 3.1.1: the broker closes the connection, as 3.1.1 has
    no refusal code); a granted read arrives; listening on `#`, `$SYS/#` or a sibling prefix
    refused (SUBACK 128 and 135). The API server itself refuses an object whose command topic lies
-   outside its tree (the type's CEL rule) and accepts one inside it (a server-side dry run).
+   outside its tree (the type's CEL rule) and accepts one inside it (a server-side dry run), and
+   refuses a `passwordHash` other than `sha256:` and 64 hex digits. In a shared tree, a contributor
+   may send under its own node (`disc/<component>/<client id>/...`) but not under another's or to
+   the status topic, and an `anyNode` contributor may send under any node but not to the status
+   topic (MQTT 5 PUBACK 0 or 16, and 135).
 4. **A rights change applies without a reconnect**: one open writer connection is refused on
    `w2`, its object gains `w2`, and the same connection's next publish is accepted and delivered;
    the reader then loses `w2` and stops receiving. Neither connection reconnects.
-3. **Rotation and removal close open connections**: a new password (and so a new fingerprint),
+3. **Rotation and removal close open connections**: a new password (so a new `passwordHash`),
    and a deleted object, each close an open MQTT 3.1.1 and an MQTT 5 connection within the check
    interval plus 2 s, with no broker restart; the clients' retries with the old password are
-   refused. MQTT 5 clients get DISCONNECT 156 ("use another server", no server reference). MQTT
+   refused, and both deleted logins leave the table at once. MQTT 5 clients get DISCONNECT 156 ("use another server", no server reference). MQTT
    3.1.1 has no server DISCONNECT, so its close time is the client's retry minus mosquitto's 1 s
    reconnect delay (the MQTT 5 client's own DISCONNECT-to-retry gap shows that delay).
 6. **The API server goes away** (stopped, so the watch is cut, not hung): the table goes stale but

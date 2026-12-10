@@ -69,7 +69,6 @@ class StatusServerTest {
           "mqtt_login_logins 1.0",
           "mqtt_login_invalid_objects 0.0",
           "mqtt_login_conflicting_objects 0.0",
-          "mqtt_login_held_removals 0.0",
           "mqtt_login_disconnect_check_errors_total 0.0",
           "mqtt_login_full_reads_total{result=\"failure\"} 0.0",
           "mqtt_login_auth_refusals_total{reason=\"not_ready\"} 0.0",

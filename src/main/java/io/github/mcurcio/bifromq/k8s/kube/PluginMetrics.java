@@ -124,7 +124,7 @@ public final class PluginMetrics {
         "mqtt_login_table_age_seconds",
         "Seconds since a full read or a bookmark last confirmed the table (NaN before the first).",
         () -> table.age().map(age -> age.toMillis() / 1000.0).orElse(Double.NaN));
-    gauge("mqtt_login_logins", "Logins in the table, held removals included.", () -> table.size());
+    gauge("mqtt_login_logins", "Logins in the table.", () -> table.size());
     gauge(
         "mqtt_login_invalid_objects",
         "MqttLogin objects that break the schema (they give no rights).",
@@ -133,10 +133,6 @@ public final class PluginMetrics {
         "mqtt_login_conflicting_objects",
         "MqttLogin objects claiming a client id another object claims (they give no rights).",
         () -> table.conflictingObjects().size());
-    gauge(
-        "mqtt_login_held_removals",
-        "Logins whose removal is held by the mass-removal hold.",
-        () -> table.heldRemovals().size());
   }
 
   public void authRefusal(AuthRefusal reason) {

@@ -1,28 +1,31 @@
 # bifromq-k8s
 
 A BifroMQ plugin that keeps MQTT logins and topic rights in Kubernetes: one MqttLogin object per
-login (client id, password SHA-256, fingerprint, rights stated as topic trees), watched by the
-broker. Rotating or deleting a login ends that login's open sessions without a restart.
+login (client id, password hash, rights stated as topic trees), watched by the broker. Rotating
+or deleting a login ends that login's open sessions without a restart.
 
 It is a [pf4j](https://pf4j.org/) plugin for [Apache BifroMQ](https://bifromq.apache.org/) 4.x
 with two extensions over one in-memory table of logins:
 
 - **`MqttLoginAuthProvider`** (the broker's auth provider) accepts a login whose client id equals
-  its username and whose password's SHA-256 matches the object's, and grants each publish and
+  its username and whose password matches the object's `passwordHash`, and grants each publish and
   subscribe by the login's trees. It never calls the Kubernetes API on a connection's path, and
   fails closed: an error refuses or denies, never grants.
 - **`MqttLoginClientBalancer`** (the broker's client balancer) tells the broker to close an open
-  connection whose login was deleted or whose fingerprint changed (a new password), so a rotation
-  or removal takes effect within the broker's check interval.
+  connection whose login was deleted or whose password hash changed (a new password), so a
+  rotation or removal takes effect within the broker's check interval. Each session is stamped at
+  login with a digest of the login's password hash; a session whose stamp no longer matches is
+  ended.
 
 The plugin keeps the table in step with a list, then a watch with bookmarks; a lost watch marks
 the table stale (kept, never emptied) and is retried with a back-off of 1 to 30 s, and a full
-re-read every 300 s is the backstop for a watch that hangs. A mass removal (half the logins, or at
-least 2, within 60 s) is held rather than applied, so a bad deploy cannot lock every client out.
+re-read every 300 s is the backstop for a watch that hangs. A deleted object takes effect at once,
+however many go together: its login is refused and its sessions end (it fails closed).
 
 ## Contents
 
 - [Quickstart](#quickstart)
+- [Upgrading from 1.x](#upgrading-from-1x)
 - [Configuration](#configuration)
 - [The MqttLogin type](#the-mqttlogin-type)
 - [Installing under another group](#installing-under-another-group)
@@ -65,14 +68,25 @@ Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
    ```bash
    password=$(openssl rand -hex 32)   # 256 random bits (see Security)
    sha=$(printf %s "$password" | sha256sum | cut -d' ' -f1)
-   fingerprint=$(printf %s "sensor-1:$sha" | sha256sum | cut -d' ' -f1)
-   sed -e "s/^  passwordSha256: .*/  passwordSha256: $sha/" \
-       -e "s/^  fingerprint: .*/  fingerprint: $fingerprint/" examples/mqttlogin.yaml | kubectl apply -f -
+   sed -e "s/^  passwordHash: .*/  passwordHash: sha256:$sha/" examples/mqttlogin.yaml | kubectl apply -f -
    mosquitto_pub -h <broker> -i sensor-1 -u sensor-1 -P "$password" -t example/sensors/sensor-1/state -m on
    ```
 
 The broker refuses every login until the plugin's first full read is done; `/ready` (below) says
 when it is.
+
+## Upgrading from 1.x
+
+2.0.0 changes the MqttLogin type in place (still `v1`), with no conversion: no MqttLogin objects
+were in use when it was made, so none needs migrating. Install the new type definition and write
+objects in the new form:
+
+- `passwordSha256: <hex>` is now `passwordHash: sha256:<hex>`.
+- `fingerprint` is gone: the plugin derives each session's stamp from the password hash.
+- A `contributes` entry now lets the login send only under its own node
+  (`<tree>/<component>/<clientId>/...`); set `anyNode: true` on an entry for the old, tree-wide right.
+- The mass-removal hold is gone (and with it the `mqtt_login_held_removals` metric): a deleted
+  object takes effect at once.
 
 ## Configuration
 
@@ -98,15 +112,23 @@ namespaced, kind `MqttLogin` (`kubectl get mqttlogins` shows each login's client
 | Field | Required | Meaning |
 |---|---|---|
 | `spec.clientId` | yes | The login's client id and username (1-128 characters, no `+` or `#`). The object's name is only a key. |
-| `spec.passwordSha256` | yes | Lowercase hex SHA-256 of the password (UTF-8). |
-| `spec.fingerprint` | yes | 64 lowercase hex digits that change whenever the password or client id changes. A session stamped with another fingerprint is ended. |
+| `spec.passwordHash` | yes | The password's hash, `<algorithm>:<lowercase hex>`. Accepted today: `sha256:` and the 64-digit SHA-256 of the password (UTF-8). A new hash ends the login's open sessions. |
 | `spec.owns` | no | Trees (at most 64) the login may send and listen to anywhere inside. |
 | `spec.reads` | no | Trees (at most 64) the login may listen to anywhere inside. |
 | `spec.commands` | no | Per tree (at most 64), the command topics (1-64 MQTT filters, each inside its tree) the login may send to. |
-| `spec.contributes` | no | Shared trees (at most 16) the login may send anywhere inside except the tree's `statusTopic`, which it may listen to. |
+| `spec.contributes` | no | Shared trees (at most 16) the login contributes to: each entry's `tree`, its `statusTopic` (which the login may listen to, never send to), and `anyNode` (default `false`). The login may send only under its own node, `<tree>/<component>/<clientId>` and below; with `anyNode: true`, anywhere inside the tree. |
 
 A **tree** is a topic prefix without wildcards or `$` (at most 256 characters); a topic or filter
-is inside a tree when it is the tree or continues it after a `/`. A missing rights list gives no
+is inside a tree when it is the tree or continues it after a `/`.
+
+A **contributed tree** follows the [Home Assistant MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+layout, `<prefix>/<component>/<node_id>/<object_id>/config`, with the login's client id as the
+node id. A device publishing its own entries (`homeassistant/sensor/sensor-1/temperature/config`)
+needs no more, and one contributor cannot overwrite another's retained entries. A bridge whose
+devices each publish under their own node id (a Zigbee or Z-Wave bridge, for example) sets
+`anyNode: true` on its entry. An entry without a node id
+(`<prefix>/<component>/<object_id>/config`) is allowed only when its object id is the client id;
+otherwise it needs `anyNode`. A missing rights list gives no
 rights of that kind, and nothing starting with `$` (`$share`, `$SYS`) is ever granted. The API
 server enforces the type's rules (including "every command topic lies inside its tree" and "the
 status topic lies inside its tree"); the plugin applies them again and gives an object that
@@ -176,10 +198,9 @@ The plugin serves, on `MQTTLOGIN_STATUS_PORT`:
 | `mqtt_login_first_read_done` | 1 once the first full read is done. |
 | `mqtt_login_table_confirmed` | 1 while the table follows the cluster (a full read, then a live watch); 0 while stale. |
 | `mqtt_login_table_age_seconds` | Seconds since a full read or a watch bookmark last confirmed the table. |
-| `mqtt_login_logins` | Logins in the table, held removals included. |
+| `mqtt_login_logins` | Logins in the table. |
 | `mqtt_login_invalid_objects` | Objects that break the type's rules (they give no rights). |
 | `mqtt_login_conflicting_objects` | Objects claiming a client id another object claims (they give no rights). |
-| `mqtt_login_held_removals` | Logins whose removal is held by the mass-removal hold. A held login keeps its last rights until its object returns or the broker restarts; alert on it. |
 
 Every labelled series exists from the start at 0.
 
@@ -189,8 +210,10 @@ Every labelled series exists from the start at 0.
   objects in the watched namespace can make a login with any rights. Grant `create`, `update`,
   `patch` and `delete` on `mqttlogins` only to whatever issues logins, and keep the type out of
   broad roles (for example, do not add the aggregation labels that put it into the built-in
-  `edit` or `view` roles).
-- **The stored hash is unsalted SHA-256.** Anyone who can read the objects (`get`, `list` or
+  `edit` or `view` roles). A deleted object, or many deleted at once, takes effect at once:
+  there is no hold, so a bad deploy that deletes logins locks those clients out until it is
+  reverted.
+- **The stored hash is unsalted SHA-256** (`sha256:`, the only algorithm accepted today). Anyone who can read the objects (`get`, `list` or
   `watch` on `mqttlogins`) can test guesses against every hash offline, fast. Use only random
   passwords with at least 128 bits of entropy (`openssl rand -hex 32` gives 256); never a chosen
   word or a password used elsewhere. Read access is for the broker alone
@@ -220,8 +243,9 @@ and an API outage end to end. CI runs all four on every pull request.
 The code is split so the decisions are plain Java with no Kubernetes or broker types:
 
 - `core` (`io.github.mcurcio.bifromq.k8s.core`): `Settings`, `LoginValidator` (the
-  type's rules, applied again), `LoginTable` (the table, its staleness and the mass-removal
-  hold) and `TreeRule` (what a login may send and listen to).
+  type's rules, applied again), `PasswordHash` (the `passwordHash` form, the password check and the
+  session stamp), `LoginTable` (the table and its staleness) and `TreeRule` (what a login may send
+  and listen to).
 - `kube`: `LoginWatcher` (list and watch), `StatusServer` and `PluginMetrics`.
 - The extensions (`MqttLoginAuthProvider`, `MqttLoginClientBalancer`) only read the table.
 

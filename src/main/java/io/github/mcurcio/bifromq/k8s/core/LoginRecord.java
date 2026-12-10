@@ -9,8 +9,7 @@ import java.util.List;
  */
 public record LoginRecord(
     String clientId,
-    String passwordSha256,
-    String fingerprint,
+    PasswordHash passwordHash,
     List<String> owns,
     List<String> reads,
     List<CommandEntry> commands,
@@ -21,5 +20,10 @@ public record LoginRecord(
     reads = List.copyOf(reads);
     commands = List.copyOf(commands);
     contributes = List.copyOf(contributes);
+  }
+
+  /** The stamp a session gets at login; it changes exactly when the password does. */
+  public String sessionStamp() {
+    return passwordHash.sessionStamp();
   }
 }

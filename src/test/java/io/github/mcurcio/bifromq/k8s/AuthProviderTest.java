@@ -2,7 +2,7 @@ package io.github.mcurcio.bifromq.k8s;
 
 import static io.github.mcurcio.bifromq.k8s.TestContexts.metric;
 import static io.github.mcurcio.bifromq.k8s.TestContexts.session;
-import static io.github.mcurcio.bifromq.k8s.core.Specs.fingerprint;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.stamp;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
 class AuthProviderTest {
 
   private static final Instant T0 = Instant.parse("2026-12-03T12:00:00Z");
-  private static final String FP = fingerprint("1");
+  private static final String FP = stamp("pw-lamp");
 
   private MqttLoginContext context;
   private MqttLoginAuthProvider provider;
@@ -87,7 +87,7 @@ class AuthProviderTest {
     assertTrue(r.hasOk(), r.toString());
     assertEquals(TestContexts.TENANT, r.getOk().getTenantId());
     assertEquals("lamp", r.getOk().getUserId());
-    assertEquals(Map.of("mqttlogin.fp", FP), r.getOk().getAttrsMap());
+    assertEquals(Map.of("mqttlogin.stamp", FP), r.getOk().getAttrsMap());
   }
 
   @Test
@@ -103,7 +103,7 @@ class AuthProviderTest {
                     .build())
             .join();
     assertTrue(ok.hasSuccess(), ok.toString());
-    assertEquals(Map.of("mqttlogin.fp", FP), ok.getSuccess().getAttrsMap());
+    assertEquals(Map.of("mqttlogin.stamp", FP), ok.getSuccess().getAttrsMap());
     MQTT5AuthResult bad =
         provider
             .auth(
@@ -212,7 +212,7 @@ class AuthProviderTest {
   @Test
   void aRotatedLoginIsDenied() {
     read();
-    assertTrue(check(session("lamp", fingerprint("old")), pub("lamp/x")).hasDenied());
+    assertTrue(check(session("lamp", stamp("old")), pub("lamp/x")).hasDenied());
     assertTrue(check(session("lamp", null), pub("lamp/x")).hasDenied());
     assertEquals(
         2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"rotated\"}"));

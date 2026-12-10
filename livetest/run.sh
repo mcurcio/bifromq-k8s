@@ -78,15 +78,13 @@ sha256() {
 # Every login's password is pw-<client id>-<generation>; a rotation bumps the generation.
 password() { printf 'pw-%s-%s' "$1" "${2:-1}"; }
 
-# login_json <client id> <generation> <owns JSON list> <reads JSON list>: one MqttLogin object.
-# The fingerprint is a digest of the check value, so a new password means a new fingerprint.
+# login_json <client id> <generation> <owns JSON list> <reads JSON list> [<contributes JSON list>]:
+# one MqttLogin object. A new generation is a new password, so a new passwordHash.
 login_json() {
-  local check
-  check=$(sha256 "$(password "$1" "$2")")
   printf '{"apiVersion":"%s/v1","kind":"MqttLogin",' "$group"
   printf '"metadata":{"name":"%s","namespace":"%s"},' "$1" "$namespace"
-  printf '"spec":{"clientId":"%s","passwordSha256":"%s","fingerprint":"%s","owns":%s,"reads":%s}}' \
-    "$1" "$check" "$(sha256 "$check")" "$3" "$4"
+  printf '"spec":{"clientId":"%s","passwordHash":"sha256:%s","owns":%s,"reads":%s,"contributes":%s}}' \
+    "$1" "$(sha256 "$(password "$1" "$2")")" "$3" "$4" "${5:-[]}"
 }
 create_login() { login_json "$@" | kc create -f - >/dev/null; }
 replace_login() { login_json "$@" | kc replace -f - >/dev/null; }
@@ -260,6 +258,9 @@ create_login reader 1 '[]' '["w1","w2"]'
 create_login writer 1 '["w1"]' '[]'
 for id in rot3 rot5 del3 del5; do create_login "$id" 1 "[\"$id\"]" '[]'; done
 create_login monitor 1 '[]' '["rot3","rot5","del3","del5"]'
+# Two contributors to one shared tree: node-a only under its own node, bridge under any node.
+create_login node-a 1 '[]' '[]' '[{"tree":"disc","statusTopic":"disc/status"}]'
+create_login bridge 1 '[]' '[]' '[{"tree":"disc","statusTopic":"disc/status","anyNode":true}]'
 log "logins: $(kc -n "$namespace" get mqttlogins -o name | tr '\n' ' ')"
 
 docker run -d --name "$tools" --network "$net" --entrypoint sleep "$mqtt_image" infinity >/dev/null
@@ -299,7 +300,7 @@ check "nothing from the demo plugin is named" lacks "$loaded" demo
 check "the type is installed only under the configured group $group" \
   test "$(kc get crd -o name | grep -c mqttlogins)" = 1
 check "the first full read went through the service account" metric_is mqtt_login_full_reads_total'{result="success"}' 1.0
-check "the table holds the 8 logins" metric_is mqtt_login_logins 8.0
+check "the table holds the 10 logins" metric_is mqtt_login_logins 10.0
 
 # ---------------------------------------------------------------- 5. JVM options
 
@@ -380,6 +381,32 @@ check "the API server accepts a command topic inside its tree" has "$out" 'creat
 out=$(example mqttlogin.yaml | kc create --dry-run=server -f - 2>&1) || true
 evidence <<<"$out"
 check "the example login (examples/mqttlogin.yaml) is valid" has "$out" 'created \(server dry run\)'
+
+# passwordHash accepts only sha256: and 64 lowercase hex digits, at the API server too.
+other_hash=$(login_json otherhash 1 '[]' '[]' |
+  python3 -c 'import json, sys; o = json.load(sys.stdin); o["spec"]["passwordHash"] = "sha512:" + "a" * 64; print(json.dumps(o))')
+out=$(kc create --dry-run=server -f - <<<"$other_hash" 2>&1) || true
+evidence <<<"$out"
+check "the API server refuses a passwordHash other than sha256:<64 hex>" has "$out" 'spec.passwordHash'
+
+# Contributing to a shared tree: each login sends only under its own node, unless anyNode.
+contribute() { pub -V 5 -q 1 -i "$1" -u "$1" -P "$(password "$1")" -t "$2" -m "$3"; }
+# Accepted: 0, or 16 (accepted, no matching subscribers: nobody listens on disc here).
+accepted='received PUBACK \(Mid: 1, RC:(0|16)\)'
+refused='received PUBACK \(Mid: 1, RC:135\)'
+out=$(contribute node-a disc/light/node-a/config own) || true
+evidence <<<"$out"
+check "a contributor may send under its own node (disc/light/node-a/config)" has "$out" "$accepted"
+out=$(contribute node-a disc/light/bridge/config other) || true
+evidence <<<"$out"
+check "a contributor may not send under another node (disc/light/bridge/config: PUBACK 135)" has "$out" "$refused"
+out=$(contribute node-a disc/status online) || true
+check "a contributor may not send to the status topic (PUBACK 135)" has "$out" "$refused"
+out=$(contribute bridge disc/light/node-a/config bridged) || true
+evidence <<<"$out"
+check "an anyNode contributor may send under any node (disc/light/node-a/config)" has "$out" "$accepted"
+out=$(contribute bridge disc/status online) || true
+check "an anyNode contributor may not send to the status topic (PUBACK 135)" has "$out" "$refused"
 
 # ---------------------------------------------------------------- 4. rights change live
 
@@ -462,11 +489,11 @@ exercise() {
 }
 rotate() { for id in rot3 rot5; do replace_login "$id" 2 "[\"$id\"]" '[]'; done; }
 remove() { kc -n "$namespace" delete mqttlogin del3 del5 >/dev/null; }
-exercise "rotation (new password and fingerprint)" rot3 rot5 rotate
+exercise "rotation (new password hash)" rot3 rot5 rotate
 exercise "removal (object deleted)" del3 del5 remove
 check "two disconnects counted as rotated" metric_is 'mqtt_login_disconnects_total{reason="rotated"}' 2.0
 check "two disconnects counted as removed" metric_is 'mqtt_login_disconnects_total{reason="removed"}' 2.0
-check "no removal was held (2 of 8 is under the hold threshold of 4)" metric_is mqtt_login_held_removals 0.0
+check "both deleted logins left the table at once (8 of 10 remain)" metric_is mqtt_login_logins 8.0
 check "the broker was not restarted" \
   test "$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$broker")" = "$broker_started 0"
 check "the disconnect check never failed" metric_is mqtt_login_disconnect_check_errors_total 0.0
@@ -482,7 +509,7 @@ log "== 6. the cluster API goes away and comes back (a cut watch)"
 docker stop -t 2 "$k3s" >/dev/null
 wait_until 30 metric_is mqtt_login_table_confirmed 0.0 || true
 check "the cut watch makes the table stale" metric_is mqtt_login_table_confirmed 0.0
-check "the table is kept, not emptied (6 logins)" metric_is mqtt_login_logins 6.0
+check "the table is kept, not emptied (8 logins)" metric_is mqtt_login_logins 8.0
 check "/ready stays 200 while stale" is_ready
 check "a login is still accepted while stale" canary_ok
 sleep $((check_interval * 2 + 1))

@@ -68,7 +68,7 @@ class SchemaContractTest {
     assertEquals(LoginValidator.COMMAND_FIELDS, strings(command.path("required")));
     JsonNode contribute = field("contributes").path("items");
     assertEquals(LoginValidator.CONTRIBUTE_FIELDS, names(contribute.path("properties")));
-    assertEquals(LoginValidator.CONTRIBUTE_FIELDS, strings(contribute.path("required")));
+    assertEquals(LoginValidator.CONTRIBUTE_REQUIRED_FIELDS, strings(contribute.path("required")));
   }
 
   @Test
@@ -80,13 +80,11 @@ class SchemaContractTest {
   }
 
   @Test
-  void checkValueAndFingerprint() {
-    for (String name : Set.of("passwordSha256", "fingerprint")) {
-      JsonNode node = field(name);
-      assertEquals(LoginValidator.HEX64_PATTERN, node.path("pattern").asString(), name);
-      assertEquals(LoginValidator.HEX64_LENGTH, node.path("minLength").asInt(), name);
-      assertEquals(LoginValidator.HEX64_LENGTH, node.path("maxLength").asInt(), name);
-    }
+  void passwordHash() {
+    JsonNode node = field(LoginValidator.FIELD_PASSWORD_HASH);
+    assertEquals(PasswordHash.PATTERN, node.path("pattern").asString());
+    assertEquals(PasswordHash.LENGTH, node.path("minLength").asInt());
+    assertEquals(PasswordHash.LENGTH, node.path("maxLength").asInt());
   }
 
   @Test
@@ -121,6 +119,8 @@ class SchemaContractTest {
     assertEquals(Set.of("tree"), strings(contributes.path("x-kubernetes-list-map-keys")));
     assertTree(contributes.path("items").path("properties").path("tree"));
     assertTree(contributes.path("items").path("properties").path("statusTopic"));
+    JsonNode anyNode = contributes.path("items").path("properties").path(LoginValidator.FIELD_ANY_NODE);
+    assertEquals("boolean", anyNode.path("type").asString());
   }
 
   @Test
