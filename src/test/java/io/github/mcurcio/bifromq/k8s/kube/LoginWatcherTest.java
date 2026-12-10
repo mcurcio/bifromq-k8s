@@ -14,6 +14,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.server.mock.KubernetesMockServer;
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
 import io.github.mcurcio.bifromq.k8s.core.MutableClock;
+import io.github.mcurcio.bifromq.k8s.core.StartUp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.function.BooleanSupplier;
@@ -48,7 +49,7 @@ class LoginWatcherTest {
     server.init();
     client = LoginWatcher.clientFor(server.createClient().getConfiguration());
     table = new LoginTable(new MutableClock(Instant.parse("2026-12-03T12:00:00Z")));
-    metrics = new PluginMetrics(table);
+    metrics = new PluginMetrics(table, new StartUp());
   }
 
   @AfterEach

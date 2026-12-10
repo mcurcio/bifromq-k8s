@@ -4,25 +4,31 @@ import io.fabric8.kubernetes.client.Config;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
 import io.github.mcurcio.bifromq.k8s.core.Settings;
+import io.github.mcurcio.bifromq.k8s.core.StartUp;
 import io.github.mcurcio.bifromq.k8s.kube.LoginWatcher;
 import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics;
 import io.github.mcurcio.bifromq.k8s.kube.StatusServer;
-import java.io.IOException;
-import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.time.Clock;
+import java.util.Map;
 import org.apache.bifromq.plugin.BifroMQPluginContext;
 import org.apache.bifromq.plugin.BifroMQPluginDescriptor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * The state both extensions share: the {@link Settings}, one {@link LoginTable} and its metrics.
- * {@link #init()} runs on a thread whose context class loader is the plugin's (BifroMQPlugin.start);
+ * The state both extensions share: the {@link Settings}, one {@link LoginTable}, whether the
+ * plugin started ({@link StartUp}) and the metrics. {@link #init()} runs on a thread whose context class loader is the plugin's (BifroMQPlugin.start);
  * the watch and status threads are made there, so they carry it too.
  */
 public class MqttLoginContext extends BifroMQPluginContext {
 
+  private static final Logger LOG = LoggerFactory.getLogger(MqttLoginContext.class);
+
   private final Clock clock = Clock.systemUTC();
   private final LoginTable table = new LoginTable(clock);
-  private final PluginMetrics metrics = new PluginMetrics(table);
+  private final StartUp startUp = new StartUp();
+  private final PluginMetrics metrics = new PluginMetrics(table, startUp);
   private volatile Settings settings;
   private KubernetesClient client;
   private LoginWatcher watcher;
@@ -32,21 +38,45 @@ public class MqttLoginContext extends BifroMQPluginContext {
     super(descriptor);
   }
 
+  /** Starts the plugin. Never throws: a start-up error leaves it running and refusing (see {@link StartUp}). */
   @Override
   protected void init() {
+    start(System.getenv(), Settings.NAMESPACE_FILE);
+  }
+
+  void start(Map<String, String> env, Path namespaceFile) {
+    int port = Settings.statusPortOrDefault(env);
     try {
-      settings = Settings.fromEnvironment();
-      status = new StatusServer(table, metrics, settings.statusPort());
-      client = LoginWatcher.clientFor(Config.autoConfigure(null));
+      // First, so that /ready can say why anything after it failed.
+      status = new StatusServer(table, startUp, metrics, port);
+    } catch (Throwable t) {
+      fail("the status server could not start on port " + port + " (" + t + ")", t);
+      return;
+    }
+    try {
+      settings = Settings.fromEnvironment(env, namespaceFile);
+    } catch (Throwable t) {
+      fail(t.getMessage(), t);
+      return;
+    }
+    try {
+      client = client();
       watcher = new LoginWatcher(client, settings.group(), settings.namespace(), table, metrics, clock);
       watcher.start();
-    } catch (IOException e) {
-      close();
-      throw new UncheckedIOException(e);
-    } catch (RuntimeException e) {
-      close();
-      throw e;
+    } catch (Throwable t) {
+      // The error may quote the client's configuration, so only its type is served on /ready.
+      fail("the Kubernetes client could not start (" + t.getClass().getName() + "); see the broker's standard output", t);
     }
+  }
+
+  /** The Kubernetes client, from the standard configuration (tests replace it). */
+  KubernetesClient client() {
+    return LoginWatcher.clientFor(Config.autoConfigure(null));
+  }
+
+  private void fail(String reason, Throwable cause) {
+    startUp.fail(reason);
+    LOG.error("bifromq-k8s could not start and refuses every login and permission check: {}", reason, cause);
   }
 
   @Override
@@ -62,7 +92,10 @@ public class MqttLoginContext extends BifroMQPluginContext {
     }
   }
 
-  /** The settings read at init; null before init (tests set them through {@link #settings(Settings)}). */
+  /**
+   * The settings read at init; null before init, and when the plugin could not start before they were
+   * read (tests set them through {@link #settings(Settings)}).
+   */
   public Settings settings() {
     return settings;
   }
@@ -73,6 +106,10 @@ public class MqttLoginContext extends BifroMQPluginContext {
 
   public LoginTable table() {
     return table;
+  }
+
+  public StartUp startUp() {
+    return startUp;
   }
 
   public PluginMetrics metrics() {

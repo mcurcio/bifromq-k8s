@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 
 /**
  * The plugin's configuration, read from environment variables. Every key has a working default; a
- * bad value is refused with an error that names the key, so the plugin stops at init.
+ * bad value is refused with an error that names the key; the plugin then runs but refuses every login.
  *
  * @param group the API group of the MqttLogin type the plugin watches ({@value #GROUP_KEY})
  * @param namespace the namespace whose MqttLogin objects are logins ({@value #NAMESPACE_KEY})
@@ -27,6 +27,8 @@ public record Settings(String group, String namespace, String tenantId, int stat
   public static final String DEFAULT_GROUP = "mqtt.mcurcio.github.io";
   public static final String DEFAULT_TENANT_ID = "default";
   public static final int DEFAULT_STATUS_PORT = 9180;
+
+  private static final int MAX_PORT = 65535;
 
   /** The pod's own namespace, written by Kubernetes beside the service-account token. */
   public static final Path NAMESPACE_FILE =
@@ -50,7 +52,7 @@ public record Settings(String group, String namespace, String tenantId, int stat
     if (tenantId == null || tenantId.isBlank() || !tenantId.equals(tenantId.strip())) {
       throw refused(TENANT_ID_KEY, tenantId, "a non-empty tenant id without surrounding spaces");
     }
-    if (statusPort < 1 || statusPort > 65535) {
+    if (statusPort < 1 || statusPort > MAX_PORT) {
       throw refused(STATUS_PORT_KEY, String.valueOf(statusPort), "a port from 1 to 65535");
     }
   }
@@ -71,6 +73,19 @@ public record Settings(String group, String namespace, String tenantId, int stat
     int statusPort = port(env.get(STATUS_PORT_KEY));
     String namespace = env.containsKey(NAMESPACE_KEY) ? env.get(NAMESPACE_KEY) : podNamespace(namespaceFile);
     return new Settings(group, namespace, tenantId, statusPort);
+  }
+
+  /**
+   * The port in {@code env}, or the default when it holds a bad one: where the status server goes, so
+   * that it can report any bad setting, its own port included.
+   */
+  public static int statusPortOrDefault(Map<String, String> env) {
+    try {
+      int port = port(env.get(STATUS_PORT_KEY));
+      return port < 1 || port > MAX_PORT ? DEFAULT_STATUS_PORT : port;
+    } catch (IllegalArgumentException e) {
+      return DEFAULT_STATUS_PORT;
+    }
   }
 
   private static int port(String value) {

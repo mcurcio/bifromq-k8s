@@ -182,7 +182,7 @@ class AuthProviderTest {
     CheckResult denied = check(session("lamp", FP), pub("camera/events"));
     assertTrue(denied.hasDenied());
     assertEquals(
-        2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"not_granted\"}"));
+        2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"publish\",reason=\"not_granted\"}"));
   }
 
   @Test
@@ -215,7 +215,7 @@ class AuthProviderTest {
     assertTrue(check(session("ghost", FP), pub("ghost/x")).hasDenied());
     assertTrue(check(session(null, null), sub("lamp/#")).hasDenied());
     assertEquals(
-        1.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"unknown_login\"}"));
+        1.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"publish\",reason=\"unknown_login\"}"));
   }
 
   @Test
@@ -224,7 +224,7 @@ class AuthProviderTest {
     assertTrue(check(session("lamp", stamp("old")), pub("lamp/x")).hasDenied());
     assertTrue(check(session("lamp", null), pub("lamp/x")).hasDenied());
     assertEquals(
-        2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"rotated\"}"));
+        2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"publish\",reason=\"rotated\"}"));
   }
 
   @Test

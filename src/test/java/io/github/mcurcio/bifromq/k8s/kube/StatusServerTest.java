@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
 import io.github.mcurcio.bifromq.k8s.core.MutableClock;
+import io.github.mcurcio.bifromq.k8s.core.StartUp;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,6 +21,7 @@ class StatusServerTest {
 
   private static final Instant T0 = Instant.parse("2026-12-03T12:00:00Z");
 
+  private final StartUp startUp = new StartUp();
   private LoginTable table;
   private StatusServer server;
   private final HttpClient http = HttpClient.newHttpClient();
@@ -27,7 +29,7 @@ class StatusServerTest {
   @BeforeEach
   void setUp() throws Exception {
     table = new LoginTable(new MutableClock(T0));
-    server = new StatusServer(table, new PluginMetrics(table), 0);
+    server = new StatusServer(table, startUp, new PluginMetrics(table, startUp), 0);
   }
 
   @AfterEach
@@ -55,6 +57,16 @@ class StatusServerTest {
   }
 
   @Test
+  void aFailedStartIsNeverReadyAndSaysWhy() throws Exception {
+    table.replaceAll(Map.of("mqtt/a", login("a")), T0);
+    startUp.fail("no namespace");
+    HttpResponse<String> r = get("/ready");
+    assertEquals(503, r.statusCode());
+    assertEquals("broken: no namespace\n", r.body());
+    assertTrue(get("/metrics").body().contains("mqtt_login_broken 1.0\n"));
+  }
+
+  @Test
   void metricsInPrometheusTextFormat() throws Exception {
     table.replaceAll(Map.of("mqtt/a", login("a")), T0);
     table.markStale();
@@ -64,6 +76,7 @@ class StatusServerTest {
     String body = r.body();
     for (String line :
         new String[] {
+          "mqtt_login_broken 0.0",
           "mqtt_login_first_read_done 1.0",
           "mqtt_login_table_confirmed 0.0",
           "mqtt_login_logins 1.0",
@@ -72,7 +85,7 @@ class StatusServerTest {
           "mqtt_login_disconnect_check_errors_total 0.0",
           "mqtt_login_full_reads_total{result=\"failure\"} 0.0",
           "mqtt_login_auth_refusals_total{reason=\"not_ready\"} 0.0",
-          "mqtt_login_permission_refusals_total{action=\"conn\",reason=\"error\"} 0.0",
+          "mqtt_login_permission_refusals_total{action=\"connect\",reason=\"error\"} 0.0",
           "mqtt_login_disconnects_total{reason=\"rotated\"} 0.0",
         }) {
       assertTrue(body.contains(line + "\n"), "missing '" + line + "' in:\n" + body);

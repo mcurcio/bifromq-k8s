@@ -1,6 +1,8 @@
 package io.github.mcurcio.bifromq.k8s.kube;
 
+import io.github.mcurcio.bifromq.k8s.core.AclEntry;
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
+import io.github.mcurcio.bifromq.k8s.core.StartUp;
 import io.prometheus.metrics.core.metrics.Counter;
 import io.prometheus.metrics.core.metrics.GaugeWithCallback;
 import io.prometheus.metrics.expositionformats.PrometheusTextFormatWriter;
@@ -18,6 +20,8 @@ public final class PluginMetrics {
 
   /** Why a login was refused (label {@code reason}). */
   public enum AuthRefusal {
+    /** The plugin could not start ({@link StartUp}). */
+    BROKEN,
     NOT_READY,
     NO_CREDENTIALS,
     CLIENT_ID_MISMATCH,
@@ -30,19 +34,27 @@ public final class PluginMetrics {
     }
   }
 
-  /** The checked action (label {@code action}). */
+  /** The checked action (label {@code action}), in the MqttLogin type's words where it has them. */
   public enum Action {
-    PUB,
-    SUB,
-    CONN;
+    PUBLISH(AclEntry.value(AclEntry.Action.PUBLISH)),
+    SUBSCRIBE(AclEntry.value(AclEntry.Action.SUBSCRIBE)),
+    CONNECT("connect");
+
+    private final String label;
+
+    Action(String label) {
+      this.label = label;
+    }
 
     String label() {
-      return name().toLowerCase(Locale.ROOT);
+      return label;
     }
   }
 
   /** Why a permission check was denied (label {@code reason}). */
   public enum PermissionRefusal {
+    /** The plugin could not start ({@link StartUp}). */
+    BROKEN,
     UNKNOWN_LOGIN,
     ROTATED,
     NOT_GRANTED,
@@ -71,7 +83,7 @@ public final class PluginMetrics {
   private final Counter disconnectCheckErrors;
   private final Counter fullReads;
 
-  public PluginMetrics(LoginTable table) {
+  public PluginMetrics(LoginTable table, StartUp startUp) {
     authRefusals =
         Counter.builder()
             .name("mqtt_login_auth_refusals_total")
@@ -115,6 +127,10 @@ public final class PluginMetrics {
     fullReads.initLabelValues("success");
     fullReads.initLabelValues("failure");
 
+    gauge(
+        "mqtt_login_broken",
+        "1 when the plugin could not start: it refuses every login (the reason is on /ready).",
+        () -> bit(startUp.failed()));
     gauge("mqtt_login_first_read_done", "1 once the first full read is done.", () -> bit(table.firstReadDone()));
     gauge(
         "mqtt_login_table_confirmed",
