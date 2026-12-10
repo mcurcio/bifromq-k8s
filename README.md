@@ -10,8 +10,10 @@ with two extensions over one in-memory table of logins:
 
 - **`MqttLoginAuthProvider`** (the broker's auth provider) accepts a login whose client id equals
   its username and whose password matches the object's `passwordHash`, and grants each publish and
-  subscribe by the login's access list (`acl`). It never calls the Kubernetes API on a connection's path, and
-  fails closed: an error refuses or denies, never grants.
+  subscribe by the login's access list (`acl`). It never calls the Kubernetes API on a connection's
+  path, and fails closed: an error refuses or denies, never grants, and a plugin that cannot start
+  (a bad setting, a taken status port) refuses every login. The one gap is a plugin the broker
+  cannot load at all ([Security](#security)).
 - **`MqttLoginClientBalancer`** (the broker's client balancer) tells the broker to close an open
   connection whose login was deleted or whose password hash changed (a new password), so a
   rotation or removal takes effect within the broker's check interval. Each session is stamped at
@@ -54,6 +56,9 @@ Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
 
 2. Let the broker's service account read MqttLogin objects in its namespace:
    [`examples/rbac.yaml`](examples/rbac.yaml) (get, list and watch on `mqttlogins`, nothing else).
+   The examples use the namespace `mqtt` and the service account `bifromq`; change both to yours.
+   The plugin reads only the namespace the broker runs in (or `MQTTLOGIN_NAMESPACE`), so the Role
+   and the logins go there too.
 
 3. Add the plugin to the broker's pod and name its auth provider in the broker's config:
    [`examples/pod-snippet.yaml`](examples/pod-snippet.yaml) mounts the plugin image as the
@@ -73,14 +78,53 @@ Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
    mosquitto_pub -h <broker> -i sensor-1 -u sensor-1 -P "$password" -t example/sensors/sensor-1/state -m on
    ```
 
+   One login is one connection at a time (the client id is the username, and MQTT ends the older of
+   two connections with one client id), so each replica of a client needs its own object.
+
 The broker refuses every login until the plugin's first full read is done; `/ready` (below) says
-when it is.
+when it is, or why the plugin could not start.
 
 ## Upgrading from 1.x
 
-2.0.0 changes the MqttLogin type in place (still `v1`) and the API server does not convert old
-objects. An object not yet rewritten lacks `passwordHash`, so the plugin gives it no rights and
-logs nobody in with it. Install the new type definition, then rewrite each object:
+2.0.0 replaces the MqttLogin type's version `v1` with `v2`, whose fields differ, and the API server
+does not convert objects. It also refuses a type without `v1` while `v1` is listed in the type's
+`status.storedVersions`. So rewrite the objects before applying the new type, with
+[yq](https://github.com/mikefarah/yq) v4 and Kubernetes' steps to
+[upgrade stored objects](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definition-versioning/#upgrade-existing-objects-to-a-new-stored-version).
+Each login is refused from its rewrite until the broker runs 2.x, so do it in one go:
+
+1. Save the old objects, and write their `v2` form (`apiVersion: .../v2`, the fields below) to
+   `new.yaml`:
+
+   ```bash
+   kubectl get mqttlogins -A -o yaml > old.yaml
+   ```
+
+2. Add `v2` beside `v1` as the stored version (`mqttlogin-crd.yaml` is the new release's):
+
+   ```bash
+   crd=mqttlogins.mqtt.mcurcio.github.io   # your own group, if you changed it (in the file too)
+   v2=$(yq -o json -I0 '.spec.versions[0]' mqttlogin-crd.yaml)
+   kubectl patch crd "$crd" --type json -p '[
+     {"op": "replace", "path": "/spec/versions/0/storage", "value": false},
+     {"op": "add", "path": "/spec/versions/-", "value": '"$v2"'}]'
+   ```
+
+3. Rewrite every object, in every namespace: this stores each as `v2`, and one left behind as `v1`
+   cannot be read once `v1` is gone.
+
+   ```bash
+   kubectl replace -f new.yaml
+   ```
+
+4. Drop `v1` from the stored versions, then apply the new type and upgrade the broker's plugin:
+
+   ```bash
+   kubectl patch crd "$crd" --subresource status --type merge -p '{"status":{"storedVersions":["v2"]}}'
+   kubectl apply -f mqttlogin-crd.yaml
+   ```
+
+The fields of each object:
 
 - Replace `passwordSha256: <hex>` with `passwordHash: sha256:<hex>` (the same hex digits). The
   session stamp now comes from this field, so the change ends each login's open sessions once;
@@ -101,10 +145,15 @@ logs nobody in with it. Install the new type definition, then rewrite each objec
 - The mass-removal hold is gone (and with it the `mqtt_login_held_removals` metric): a deleted
   object takes effect at once.
 
+Two more changes to look for: the `action` label of `mqtt_login_permission_refusals_total` is now
+`publish`, `subscribe` or `connect` (was `pub`, `sub`, `conn`), and a bad setting no longer fails the
+plugin but makes it refuse every login (`mqtt_login_broken`).
+
 ## Configuration
 
 The plugin reads environment variables of the broker's container. Every key has a working
-default; a bad value stops the plugin at start with an error that names the key.
+default. With a bad value the plugin refuses every login; `/ready` and the broker's standard output
+name the key, and the metric `mqtt_login_broken` is 1. The environment is read once, at start.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -119,15 +168,15 @@ service account in a cluster, else `KUBECONFIG` or `~/.kube/config`.
 ## The MqttLogin type
 
 [`deploy/mqttlogin-crd.yaml`](deploy/mqttlogin-crd.yaml) is the type's one definition; each
-release attaches it unchanged. Group `mqtt.mcurcio.github.io` (configurable), version `v1`,
+release attaches it unchanged. Group `mqtt.mcurcio.github.io` (configurable), version `v2`,
 namespaced, kind `MqttLogin` (`kubectl get mqttlogins` shows each login's client id).
 
 | Field | Required | Meaning |
 |---|---|---|
-| `spec.clientId` | yes | The login's client id and username (1-128 characters, no `+` or `#`). The object's name is only a key. |
+| `spec.clientId` | yes | The login's client id and username (1-128 characters, no control characters). The object's name is only a key. |
 | `spec.passwordHash` | yes | The password's hash, `<algorithm>:<lowercase hex>`. Accepted today: `sha256:` and the 64-digit SHA-256 of the password (UTF-8). A new hash ends the login's open sessions. |
 | `spec.acl` | no | The login's access entries (0-64), in any order. Missing or empty: no rights. |
-| `spec.acl[].filter` | yes | An MQTT topic filter (1-256 characters): `+` only as a whole level, `#` only as the whole last level, no NUL. |
+| `spec.acl[].filter` | yes | An MQTT topic filter (1-256 characters): `+` only as a whole level, `#` only as the whole last level, no NUL; not starting with `$share/` or `$oshare/`. |
 | `spec.acl[].actions` | yes | `publish`, `subscribe` or both (at least one, no repeats). |
 | `spec.acl[].effect` | yes | `allow` or `deny`. |
 
@@ -145,20 +194,33 @@ namespaced, kind `MqttLogin` (`kubectl get mqttlogins` shows each login's client
 - A **shared subscription** (MQTT 5's `$share/<group>/<filter>`, or BifroMQ's ordered
   `$oshare/<group>/<filter>`) receives from `<filter>`, so it is decided as a subscription to
   `<filter>`: the group is not part of the filter. With `allow home/#` and `deny home/secret/#`,
-  `$share/g/home/public/#` is granted and `$share/g/home/secret/#` refused. An entry whose filter
-  starts with `$share/` therefore grants no subscription.
+  `$share/g/home/public/#` is granted and `$share/g/home/secret/#` refused. So a subscribe right to
+  `F` also covers `$share/<any group>/F`, and an entry may not name a `$share/` or `$oshare/`
+  filter itself: it would never apply.
 - Matching is MQTT's: `+` matches exactly one level (an empty one too), and a final `#` matches
   any number of levels, including none (`a/#` matches `a`).
 - The standard rule for `$` topics: a filter whose first level is `+` or `#` never matches a
   topic whose first level starts with `$` (such as `$SYS/...`). So `allow #` grants no `$`
   topic and `deny #` denies none; an entry for one names its first level (`$SYS/#`).
 
+- Filters are literal: there are no placeholders such as `%c` or `%u`.
+- A publish right covers retained messages too, at any QoS. A retained message outlives the login
+  that published it.
+
 Nothing else is special: the plugin knows no topic layout, and grants nothing an entry does not
 state. Unsubscribing is always allowed.
 
-The API server enforces the type's rules (patterns, bounds and values; there are no CEL rules);
-the plugin applies them again and gives an object that breaks one, or one that claims a client
-id another object claims, no rights at all.
+**When a change applies.** An edited `acl` applies to an open connection's next publish and next
+delivery, without a reconnect. Only a new `passwordHash` or a deletion ends sessions (a deletion
+counts from the moment it is asked for, even while a finalizer holds the object).
+
+**What a refused client sees.** On a denied publish an MQTT 3.1.1 client is disconnected (3.1.1 has
+no refusal code); an MQTT 5 client gets reason 0x87 (not authorized) and stays connected.
+
+The API server enforces the type's rules (patterns, bounds and values, and one CEL rule for the
+shared prefixes); the plugin applies them again and gives an object that breaks one, or one that
+claims a client id another object claims, no rights at all. It logs each such object and the
+reason once, as a warning, and once when it ends.
 
 ### Example: a bridge that publishes into a shared discovery tree
 
@@ -168,7 +230,7 @@ publishes device state under its own topics, takes commands for its devices, and
 discovery tree's status topic, which only the consumer of the tree may publish:
 
 ```yaml
-apiVersion: mqtt.mcurcio.github.io/v1
+apiVersion: mqtt.mcurcio.github.io/v2
 kind: MqttLogin
 metadata:
   name: bridge-1
@@ -250,17 +312,20 @@ The plugin sets none of the broker's settings; these go in the broker's own conf
 
 ## Status and metrics
 
-The plugin serves, on `MQTTLOGIN_STATUS_PORT`:
+The plugin logs to the broker's standard output (the pod's log): the broker's own log configuration
+sends nothing of it to the files in `logs/`. It serves, on `MQTTLOGIN_STATUS_PORT`:
 
 - `/ready`: 200 once the first full read is done (and still 200 while the table is stale, since
-  the broker keeps serving the last logins it read), 503 before. Use it as the broker's
-  readiness probe.
+  the broker keeps serving the last logins it read), 503 before, and 503 with the reason when the
+  plugin could not start. Use it as the broker's readiness probe. When the status port itself
+  cannot be opened there is no `/ready` at all, and the reason is only in the broker's standard output.
 - `/metrics`: Prometheus text format.
 
 | Metric | Meaning |
 |---|---|
-| `mqtt_login_auth_refusals_total{reason}` | Logins refused: `not_ready`, `no_credentials`, `client_id_mismatch`, `unknown_login`, `bad_password`, `error`. |
-| `mqtt_login_permission_refusals_total{action,reason}` | Permission checks denied, by action (`pub`, `sub`, `conn`) and reason (`unknown_login`, `rotated`, `not_granted`, `error`). |
+| `mqtt_login_broken` | 1 when the plugin could not start: it refuses every login and every permission check. |
+| `mqtt_login_auth_refusals_total{reason}` | Logins refused: `broken`, `not_ready`, `no_credentials`, `client_id_mismatch`, `unknown_login`, `bad_password`, `error`. |
+| `mqtt_login_permission_refusals_total{action,reason}` | Permission checks denied, by action (`publish`, `subscribe`, `connect`) and reason (`broken`, `unknown_login`, `rotated`, `not_granted`, `error`). |
 | `mqtt_login_disconnects_total{reason}` | Open connections told to close: `removed`, `rotated`. |
 | `mqtt_login_disconnect_check_errors_total` | Disconnect checks that failed (the connection is then kept). |
 | `mqtt_login_full_reads_total{result}` | Full reads of the objects: `success`, `failure`. |
@@ -275,6 +340,18 @@ Every labelled series exists from the start at 0.
 
 ## Security
 
+- **A plugin the broker cannot load leaves the broker open.** With no auth provider at all, BifroMQ
+  4.0.1 falls back to a development one that accepts every login and grants every topic, even with
+  `authProviderFQN` set; it only logs `No auth provider plugin available, use DEV ONLY one
+  instead` (in `logs/plugin.log`). The plugin turns its own start-up errors into refusals, but it cannot act when its
+  classes never load: the plugins folder is empty or mounted elsewhere, the jar is damaged, or the
+  broker's version does not fit. Two things to do:
+  - Make `/ready` the broker's readiness probe, as the example does. A plugin that did not load
+    serves no `/ready`, so the pod never becomes ready and its Service sends it no clients (unless
+    the Service sets `publishNotReadyAddresses`, or clients connect to the pod directly).
+  - After every install or upgrade, once a real login is accepted (a broker still warming up refuses
+    everyone), check that a made-up one is refused:
+    `mosquitto_pub -h <broker> -i nobody -u nobody -P x -t x -m x` must fail.
 - **Writing MqttLogin objects is broker access.** Anyone who can create or update MqttLogin
   objects in the watched namespace can make a login with any rights. Grant `create`, `update`,
   `patch` and `delete` on `mqttlogins` only to whatever issues logins, and keep the type out of
@@ -282,6 +359,9 @@ Every labelled series exists from the start at 0.
   `edit` or `view` roles). A deleted object, or many deleted at once, takes effect at once:
   there is no hold, so a bad deploy that deletes logins locks those clients out until it is
   reverted.
+- **A last will can outlive its login.** The broker checks a will's topic when the client connects,
+  and BifroMQ 4.0.1 does not check it again: a will may still be published when the session is
+  ended, even when it ends because the login was deleted or its password changed.
 - **The stored hash is unsalted SHA-256** (`sha256:`, the only algorithm accepted today). Anyone who can read the objects (`get`, `list` or
   `watch` on `mqttlogins`) can test guesses against every hash offline, fast. Use only random
   passwords with at least 128 bits of entropy (`openssl rand -hex 32` gives 256); never a chosen
@@ -311,10 +391,10 @@ and an API outage end to end. CI runs all four on every pull request.
 
 The code is split so the decisions are plain Java with no Kubernetes or broker types:
 
-- `core` (`io.github.mcurcio.bifromq.k8s.core`): `Settings`, `LoginValidator` (the
-  type's rules, applied again), `PasswordHash` (the `passwordHash` form, the password check and the
-  session stamp), `LoginTable` (the table and its staleness), `TopicFilters` (MQTT matching, one
-  filter covering another, two filters sharing a topic) and `AclRule` (what a login may publish
+- `core` (`io.github.mcurcio.bifromq.k8s.core`): `Settings`, `StartUp` (whether the plugin
+  started), `LoginValidator` (the type's rules, applied again), `PasswordHash` (the `passwordHash`
+  form, the password check and the session stamp), `LoginTable` (the table and its staleness),
+  `TopicFilters` (MQTT matching, one filter covering another, two filters sharing a topic) and `AclRule` (what a login may publish
   and subscribe to).
 - `kube`: `LoginWatcher` (list and watch), `StatusServer` and `PluginMetrics`.
 - The extensions (`MqttLoginAuthProvider`, `MqttLoginClientBalancer`) only read the table.

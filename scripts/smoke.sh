@@ -4,7 +4,8 @@
 #   - the image holds exactly one file, /bifromq-k8s.jar;
 #   - the jar's manifest names the plugin (Plugin-Id, Plugin-Class);
 #   - META-INF/extensions.idx names both extensions;
-#   - no package the broker supplies (or that must not load twice) is bundled.
+#   - no package the broker supplies (or that must not load twice) is bundled;
+#   - no example or README line pins a concrete plugin version (they go stale: write <version>).
 set -euo pipefail
 
 image=${1:?usage: smoke.sh <image>}
@@ -18,6 +19,15 @@ want_extensions=(
 forbidden='^(org/slf4j/|org/pf4j/|org/apache/bifromq/|com/google/protobuf/|io/micrometer/|io/netty/)'
 # Native libraries: one loaded by two class loaders fails.
 native='\.(so|jnilib|dll|dylib)$|^META-INF/native/'
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+pins=$(grep -rnE 'ghcr\.io/[^[:space:]]+/bifromq-k8s[:@]' "$root/examples" "$root/README.md" |
+  grep -vE 'bifromq-k8s:<version>([^@]|$)' || true)
+if [ -n "$pins" ]; then
+  echo "FAIL: write <version>, not a concrete plugin version:" >&2
+  echo "$pins" >&2
+  exit 1
+fi
 
 work=$(mktemp -d)
 container=""

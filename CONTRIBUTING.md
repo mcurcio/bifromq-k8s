@@ -22,7 +22,7 @@ shellcheck.
 `deploy/mqttlogin-crd.yaml` is the type's one definition, edited by hand, and each release
 attaches it byte for byte. A change to it changes `LoginValidator` too (the plugin applies the
 type's rules again); `SchemaContractTest` fails when the two disagree. A change that existing
-objects would break is a breaking change (below).
+objects would break is a breaking change (below) and gets a new version name in the type.
 
 ## Commits and releases
 

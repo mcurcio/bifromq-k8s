@@ -7,7 +7,8 @@
 # Usage: livetest/run.sh        (from anywhere)
 #   PLUGIN_IMAGE=<ref>  test that image instead of building one from this checkout
 #   LIVETEST_DIR=<dir>  where results and logs go (default: livetest/.work, gitignored)
-#   STATUS_PORT=<port>  host port for the plugin's status server (default 19180)
+#   STATUS_PORT=<port>  host port for the plugin's status server (default 19180; part 8's second
+#                       broker takes the next port)
 #   KEEP=1              leave the containers running afterwards (remove with: run.sh clean)
 set -euo pipefail
 
@@ -15,6 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
 work=${LIVETEST_DIR:-$here/.work}
 status_port=${STATUS_PORT:-19180}
+broken_port=$((status_port + 1))
 
 # Pinned images: the broker release the plugin is built for; k3s stands in for a cluster's API.
 k3s_image=rancher/k3s:v1.36.7-k3s1@sha256:554a006738a9a290295ac4bcd3c14ec850e75da3bec7b112da4131d5f9ab202f
@@ -25,6 +27,7 @@ plugin_image=${PLUGIN_IMAGE:-bifromq-k8s:livetest}
 net=bifromq-livetest
 k3s=livetest-k3s
 broker=livetest-bifromq
+broken=livetest-broken
 tools=livetest-mqtt
 namespace=livetest
 # The type is installed under a group other than the default, the way the README says, and the
@@ -93,7 +96,7 @@ acl() {
 # login_json <client id> <generation> <acl JSON list>: one MqttLogin object. A new generation is a
 # new password, so a new passwordHash.
 login_json() {
-  printf '{"apiVersion":"%s/v1","kind":"MqttLogin",' "$group"
+  printf '{"apiVersion":"%s/v2","kind":"MqttLogin",' "$group"
   printf '"metadata":{"name":"%s","namespace":"%s"},' "$1" "$namespace"
   printf '"spec":{"clientId":"%s","passwordHash":"sha256:%s","acl":%s}}' \
     "$1" "$(sha256 "$(password "$1" "$2")")" "$3"
@@ -172,6 +175,8 @@ save_logs() {
     >"$work/logs/broker-plugin-warn-error.log" 2>/dev/null || true
   curl -fsS "http://127.0.0.1:$status_port/metrics" >"$work/logs/metrics.txt" 2>/dev/null || true
   local c
+  for c in "$broker" "$broken"; do docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true; done
+  docker exec "$broken" sh -c 'cat logs/plugin.log' >"$work/logs/$broken-plugin.log" 2>/dev/null || true
   for c in $(docker ps -a --format '{{.Names}}' --filter 'name=^livetest-sub-'); do
     docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true
   done
@@ -274,6 +279,10 @@ create_login monitor 1 "$(acl allow:subscribe:rot3/# allow:subscribe:rot5/# allo
 create_login bridge 1 "$(acl allow:publish:disc/# deny:publish:disc/status allow:subscribe:disc/status)"
 # A listener allowed everything but one branch, which a deny entry takes out.
 create_login watcher 1 "$(acl allow:subscribe:# deny:subscribe:disc/private/#)"
+# A login whose object a finalizer holds back when it is deleted.
+create_login held 1 "$(acl allow:publish,subscribe:held/#)"
+kc -n "$namespace" patch mqttlogin held --type merge -p '{"metadata":{"finalizers":["example.com/hold"]}}' >/dev/null
+create_login sharer 1 "$(acl allow:subscribe:canary/#)"
 log "logins: $(kc -n "$namespace" get mqttlogins -o name | tr '\n' ' ')"
 
 docker run -d --name "$tools" --network "$net" --entrypoint sleep "$mqtt_image" infinity >/dev/null
@@ -313,7 +322,7 @@ check "nothing from the demo plugin is named" lacks "$loaded" demo
 check "the type is installed only under the configured group $group" \
   test "$(kc get crd -o name | grep -c mqttlogins)" = 1
 check "the first full read went through the service account" metric_is mqtt_login_full_reads_total'{result="success"}' 1.0
-check "the table holds the 10 logins" metric_is mqtt_login_logins 10.0
+check "the table holds the 12 logins" metric_is mqtt_login_logins 12.0
 
 # ---------------------------------------------------------------- 5. JVM options
 
@@ -391,12 +400,24 @@ out=$(login_json goodfilter 1 "$(acl 'allow:publish:+/x/#' 'deny:subscribe:$SYS/
 evidence <<<"$out"
 check "the API server accepts well-formed filters" has "$out" 'created \(server dry run\)'
 
+# shellcheck disable=SC2016 # '$share' is a topic prefix, not an expansion.
+out=$(login_json sharefilter 1 "$(acl 'deny:subscribe:$share/g/a')" | kc create --dry-run=server -f - 2>&1) || true
+evidence <<<"$out"
+check "the API server refuses a filter that names a shared subscription" has "$out" 'spec\.acl\[0\]\.filter.*after the group'
+# with_client_id <JSON string>: a login object with that client id.
+with_client_id() { login_json clientid 1 '[]' | sed "s/\"clientId\":\"clientid\"/\"clientId\":$1/"; }
+out=$(with_client_id '"a\\u0007b"' | kc create --dry-run=server -f - 2>&1) || true
+evidence <<<"$out"
+check "the API server refuses a client id with a control character" has "$out" 'spec\.clientId'
+out=$(with_client_id '"a+b#c"' | kc create --dry-run=server -f - 2>&1) || true
+check "the API server accepts a client id with + and #" has "$out" 'created \(server dry run\)'
+
 out=$(example mqttlogin.yaml | kc create --dry-run=server -f - 2>&1) || true
 evidence <<<"$out"
 check "the example login (examples/mqttlogin.yaml) is valid" has "$out" 'created \(server dry run\)'
 
 # passwordHash accepts only sha256: and 64 lowercase hex digits, at the API server too.
-other_hash=$(login_json otherhash 1 '[]' '[]' |
+other_hash=$(login_json otherhash 1 '[]' |
   python3 -c 'import json, sys; o = json.load(sys.stdin); o["spec"]["passwordHash"] = "sha512:" + "a" * 64; print(json.dumps(o))')
 out=$(kc create --dry-run=server -f - <<<"$other_hash" 2>&1) || true
 evidence <<<"$out"
@@ -430,6 +451,36 @@ out=$(subscribe5 watcher disc/light/# disc/private/x '#' disc/# '$SYS/#') || tru
 evidence <<<"$out"
 check "allow # with deny disc/private/#: disc/light/# granted; disc/private/x, #, disc/# and \$SYS/# refused" \
   has "$out" '^Subscribed \(mid: 1\): 0, (128|135), (128|135), (128|135), (128|135)$'
+
+# A will is authorized when the client connects.
+out=$(pub -V 5 -i canary -u canary -P "$(password canary)" -t canary/x -m hi --will-topic w1/will --will-payload w) || true
+evidence <<<"$out"
+check "a last will no entry allows: the login is refused, not authorized (135)" has "$out" 'received CONNACK \(135\)'
+
+# ---------------------------------------------------------------- 7. shared subscriptions
+
+log ""
+log "== 7. shared subscriptions are decided on the filter after the group"
+# shellcheck disable=SC2016 # '$share' is a topic prefix, not an expansion.
+out=$(subscribe5 sharer '$share/g/canary/#' '$share/g/w1/#' '$oshare/g/canary/x' '$oshare/g/w1/#' '$share/g/#') || true
+evidence <<<"$out"
+check "shared subscriptions inside the right are granted, outside it refused" \
+  has "$out" '^Subscribed \(mid: 1\): 0, (128|135), 0, (128|135), (128|135)$'
+# shellcheck disable=SC2016 # '$share' is a topic prefix, not an expansion.
+sub sharer sharer 5 '$share/g/canary/#'
+wait_until 10 subscribed sharer
+shared_pub() { pub -V 5 -q 1 -i canary -u canary -P "$(password canary)" -t canary/shared -m "$1" >/dev/null || true; }
+# Retried: a subscription takes a moment to reach the broker's routing after its SUBACK.
+shared_arrives() { shared_pub s1-granted; sleep 1; sub_logs sharer | grep -q s1-granted; }
+wait_until 10 shared_arrives || true
+check "a message arrives through the shared subscription" has "$(sub_logs sharer)" 'canary/shared s1-granted'
+replace_login sharer 1 "$(acl allow:subscribe:canary/other)"
+sleep 2
+shared_pub s2-after-right-lost
+sleep 3
+sub_logs sharer | evidence
+check "after the login loses the right, nothing more is delivered to it" lacks "$(sub_logs sharer)" s2-after
+check "its connection stayed open" test "$(count "$(sub_logs sharer)" 'sending CONNECT')" = 1
 
 # ---------------------------------------------------------------- 4. rights change live
 
@@ -516,13 +567,45 @@ exercise "rotation (new password hash)" rot3 rot5 rotate
 exercise "removal (object deleted)" del3 del5 remove
 check "two disconnects counted as rotated" metric_is 'mqtt_login_disconnects_total{reason="rotated"}' 2.0
 check "two disconnects counted as removed" metric_is 'mqtt_login_disconnects_total{reason="removed"}' 2.0
-check "both deleted logins left the table at once (8 of 10 remain)" metric_is mqtt_login_logins 8.0
+check "both deleted logins left the table at once (10 of 12 remain)" metric_is mqtt_login_logins 10.0
 check "the broker was not restarted" \
   test "$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$broker")" = "$broker_started 0"
 check "the disconnect check never failed" metric_is mqtt_login_disconnect_check_errors_total 0.0
 sleep 2
-wills=$(sub_logs monitor | grep -E '/will ' | awk '{ print $3 }' | tr '\n' ' ' || true)
-log "  observed (not a check): wills the monitor received on these forced closes: ${wills:-none}"
+wills=$(sub_logs monitor | grep -E '/will ' | awk '{ print $3 }' | tr -d '\r' | sort | tr '\n' ' ' || true)
+log "  wills the monitor received: ${wills:-none}"
+# The README's Security section: BifroMQ checks a will only at connect. If a broker release changes
+# this, the check fails and the README must follow.
+check "the closed sessions' wills are still published, although their logins were deleted or rotated" \
+  test "$wills" = "will-of-del3 will-of-del5 will-of-rot3 will-of-rot5 "
+
+sub held held 5 'held/#'
+wait_until 10 subscribed held
+sleep 2
+t0=$(now)
+kc -n "$namespace" delete mqttlogin held --wait=false >/dev/null
+wait_until 30 stopped livetest-sub-held || true
+sub_logs held | evidence
+closed=$(close_seconds held 5 "$t0")
+check "an object its finalizer holds back: the connection is closed within $close_budget s" le "${closed:-999}" "$close_budget"
+check "and the client's retry is refused (134)" has "$(sub_logs held)" 'CONNACK \(134\)'
+check "while the object is still there" \
+  test -n "$(kc -n "$namespace" get mqttlogin held -o 'jsonpath={.metadata.deletionTimestamp}')"
+kc -n "$namespace" patch mqttlogin held --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null
+
+# The plugin logs to the broker's standard output, not to the broker's log files. It names each object
+# that gives no rights: once when that starts, once when it ends.
+login_json sharer-copy 1 '[]' | sed 's/"clientId":"sharer-copy"/"clientId":"sharer"/' | kc create -f - >/dev/null
+wait_until 10 metric_is mqtt_login_conflicting_objects 2.0 || true
+kc -n "$namespace" delete mqttlogin sharer-copy >/dev/null
+wait_until 10 metric_is mqtt_login_conflicting_objects 0.0 || true
+sleep 1
+out=$(docker logs "$broker" 2>&1 | grep 'MqttLogin livetest/sharer ' || true)
+evidence <<<"$out"
+check "a client id conflict is logged with the object's name and the other claim" \
+  has "$out" 'WARN.*MqttLogin livetest/sharer gives no rights: its clientId is also claimed by livetest/sharer-copy'
+check "and so is its end" has "$out" 'INFO.*MqttLogin livetest/sharer now gives its rights'
+check "each once" test "$(count "$out" MqttLogin)" = 2
 
 # ---------------------------------------------------------------- 6. the API server goes away
 
@@ -532,7 +615,7 @@ log "== 6. the cluster API goes away and comes back (a cut watch)"
 docker stop -t 2 "$k3s" >/dev/null
 wait_until 30 metric_is mqtt_login_table_confirmed 0.0 || true
 check "the cut watch makes the table stale" metric_is mqtt_login_table_confirmed 0.0
-check "the table is kept, not emptied (8 logins)" metric_is mqtt_login_logins 8.0
+check "the table is kept, not emptied (9 logins)" metric_is mqtt_login_logins 9.0
 check "/ready stays 200 while stale" is_ready
 check "a login is still accepted while stale" canary_ok
 sleep $((check_interval * 2 + 1))
@@ -542,3 +625,46 @@ wait_until 90 metric_is mqtt_login_table_confirmed 1.0 || true
 check "after the API returns the table is confirmed again" metric_is mqtt_login_table_confirmed 1.0
 check "the open connection was never closed" test "$(count "$(sub_logs monitor)" 'sending CONNECT')" = 1
 curl -fsS "http://127.0.0.1:$status_port/metrics" | grep -E '^mqtt_login_(full_reads|table|logins|disconnect)' | evidence
+
+# ---------------------------------------------------------------- 8. a plugin that cannot start
+
+log ""
+log "== 8. a plugin that cannot start refuses every login"
+# The same broker with no MQTTLOGIN_NAMESPACE and no service account's namespace file. Failing the
+# plugin here would open the broker: without an auth provider it accepts everyone.
+docker run -d --name "$broken" --hostname bifromq-broken --network "$net" \
+  -p "127.0.0.1:$broken_port:9180" \
+  --mount "type=image,source=$plugin_image,target=/home/bifromq/plugins" \
+  -v "$here/standalone.yml:/home/bifromq/conf/standalone.yml:ro" \
+  -e EXTRA_JVM_OPTS="$extra_jvm_opts" -e JVM_HEAP_OPTS="$heap_opts" \
+  "$broker_image" >/dev/null
+intrude() { mq mosquitto_pub -d -h "$broken" -V "$1" -q 1 -i intruder -u intruder -P x -t any/topic -m hi 2>&1; }
+broken_metrics() { curl -s "http://127.0.0.1:$broken_port/metrics" || true; }
+# The broker refuses everyone while it warms up too, so wait for refusals the plugin itself counts,
+# and count any login accepted on the way.
+attempts=''
+for ((i = 0; i < 120; i++)); do
+  attempts+=$(intrude 5 || true)$'\n'
+  if has "$(broken_metrics)" '^mqtt_login_auth_refusals_total\{reason="broken"\} [1-9]'; then break; fi
+  sleep 1
+done
+out=$(intrude 5; intrude mqttv311) || true
+evidence <<<"$out"
+out=$(broken_metrics | grep -E '^mqtt_login_(broken|auth_refusals_total\{reason="broken"\})' || true)
+evidence <<<"$out"
+check "the plugin, not the warming-up broker, refused logins" has "$out" 'reason="broken"\} ([3-9]|[1-9][0-9]+)\.0'
+check "mqtt_login_broken is 1" has "$out" '^mqtt_login_broken 1\.0$'
+last=$(intrude 5; intrude mqttv311) || true
+check "a made-up login is refused over MQTT 5 (128) and 3.1.1 (3)" \
+  test "$(count "$last" 'received CONNACK \((128|3)\)')" = 2
+check "no attempt was ever accepted" lacks "$attempts$last" 'CONNACK \(0\)'
+out=$(curl -s -w ' %{http_code}' "http://127.0.0.1:$broken_port/ready" || true)
+evidence <<<"$out"
+check "/ready says why" has "$out" 'broken: MQTTLOGIN_NAMESPACE is not set'
+check "/ready answers 503" has "$out" ' 503$'
+out=$({ docker logs "$broken" 2>&1; docker exec "$broken" sh -c 'cat logs/plugin.log'; } |
+  grep -E 'bifromq-k8s could not start|[Aa]uth provider plugin' || true)
+evidence <<<"$out"
+check "the reason is logged as an error" has "$out" 'ERROR.*could not start.*MQTTLOGIN_NAMESPACE is not set'
+check "the broker runs the plugin's auth provider" has "$out" 'Auth provider plugin type: .*MqttLoginAuthProvider'
+check "not its development one" lacks "$out" 'DEV ONLY'
