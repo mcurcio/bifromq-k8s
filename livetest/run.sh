@@ -200,7 +200,10 @@ if [ "${server%%.*}" -lt 28 ]; then
 fi
 if [ -z "${PLUGIN_IMAGE:-}" ]; then
   log "building $plugin_image from $repo (runs the plugin's unit tests)"
-  docker buildx build -q --load -t "$plugin_image" "$repo" >/dev/null
+  # BUILDX_CACHE_FROM (optional): a buildx --cache-from value, as in scripts/release-build.sh.
+  cache=()
+  if [ -n "${BUILDX_CACHE_FROM:-}" ]; then cache=(--cache-from "$BUILDX_CACHE_FROM"); fi
+  docker buildx build -q ${cache[@]+"${cache[@]}"} --load -t "$plugin_image" "$repo" >/dev/null
 fi
 docker pull -q "$k3s_image" >/dev/null
 docker pull -q "$broker_image" >/dev/null

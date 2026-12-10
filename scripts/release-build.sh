@@ -13,7 +13,11 @@ dist=$root/dist
 
 rm -rf "$dist"
 mkdir -p "$dist"
-docker buildx build --target jar --build-arg "VERSION=$version" --output "type=local,dest=$dist" "$root"
+# BUILDX_CACHE_FROM (optional): a buildx --cache-from value, e.g. CI's shared cache, so the
+# dependency layer is not downloaded again.
+cache=()
+if [ -n "${BUILDX_CACHE_FROM:-}" ]; then cache=(--cache-from "$BUILDX_CACHE_FROM"); fi
+docker buildx build ${cache[@]+"${cache[@]}"} --target jar --build-arg "VERSION=$version" --output "type=local,dest=$dist" "$root"
 cp "$root/deploy/mqttlogin-crd.yaml" "$dist/mqttlogin-crd.yaml"
 
 jar="bifromq-k8s-$version.jar"

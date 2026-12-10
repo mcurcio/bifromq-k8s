@@ -16,12 +16,24 @@
 #   docker buildx imagetools inspect maven:3.9-eclipse-temurin-17 --format '{{json .Manifest.Digest}}'
 FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584 AS build
 
-ARG VERSION=0.0.0-SNAPSHOT
 WORKDIR /src
+# Dependencies first, in a layer of their own that changes only with pom.xml or .mvn/: a build
+# cache (CI shares one between its jobs) then skips the download. The local repository lives in
+# the image layer (/deps), not a cache mount, so the layer carries it. .mvn/maven.config makes
+# Maven retry a download that a repository refuses with 429 or 503, backing off between tries.
+# VERSION is declared after this step, so a new version does not redo the download.
+COPY .mvn ./.mvn
 COPY pom.xml ./
+# go-offline misses the JUnit Platform provider, which surefire fetches only when tests run:
+# fetch it too, at the pom's surefire.version.
+RUN mvn -B -ntp -C -Dmaven.repo.local=/deps dependency:go-offline \
+ && mvn -B -ntp -C -Dmaven.repo.local=/deps dependency:get \
+      -Dartifact="org.apache.maven.surefire:surefire-junit-platform:$(mvn -B -q -Dmaven.repo.local=/deps help:evaluate -Dexpression=surefire.version -DforceStdout)"
+
+ARG VERSION=0.0.0-SNAPSHOT
 COPY deploy ./deploy
 COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -C -Drevision="$VERSION" verify \
+RUN mvn -B -ntp -C -Dmaven.repo.local=/deps -Drevision="$VERSION" verify \
  && cp target/bifromq-k8s.jar "/bifromq-k8s-$VERSION.jar"
 
 # The jar alone under its versioned name, for `--target jar --output <dir>` (release assets).

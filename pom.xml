@@ -55,6 +55,7 @@
     <fabric8.version>8.0.0</fabric8.version>
     <prometheus.version>1.10.0</prometheus.version>
     <junit.version>6.1.3</junit.version>
+    <surefire.version>3.6.1</surefire.version>
   </properties>
 
   <dependencyManagement>
@@ -146,6 +147,13 @@
       <artifactId>junit-jupiter</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Named (JUnit's advice for Maven) so dependency:go-offline downloads it; surefire would
+         otherwise fetch it when the tests run. Its version comes from junit-bom. -->
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>io.fabric8</groupId>
       <artifactId>kubernetes-server-mock</artifactId>
@@ -201,7 +209,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.6.1</version>
+        <version>${surefire.version}</version>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
