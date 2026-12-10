@@ -1,5 +1,5 @@
 # Broker settings for the live test (run.sh mounts this over conf/standalone.yml).
-# Only what differs from the broker's defaults: the plugin's auth provider. The broker picks up
+# Only what differs from the broker's defaults: the plugin's auth provider, and no HTTP API. The broker picks up
 # the plugin's client balancer on its own. The disconnect-check interval and the grant-on-error
 # guard are JVM system properties (EXTRA_JVM_OPTS in run.sh), as the README's broker settings say.
 authProviderFQN: "io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider"
@@ -12,3 +12,8 @@ mqttServiceConfig:
 # Required: the broker refuses to start without a cluster environment name.
 clusterConfig:
   env: "livetest"
+
+# Off: the broker's HTTP API (port 8091, on by default) asks for no login, and lets anyone who
+# reaches it publish to any topic and close any connection, past the plugin.
+apiServerConfig:
+  enable: false

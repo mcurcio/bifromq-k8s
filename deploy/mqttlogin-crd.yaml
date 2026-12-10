@@ -1,5 +1,5 @@
-# The MqttLogin type: one object per MQTT login (client id, password SHA-256, fingerprint, and
-# rights stated as topic trees), read by the bifromq-k8s broker plugin.
+# The MqttLogin type: one object per MQTT login (client id, password hash, and an access list of
+# topic filters to allow or deny), read by the bifromq-k8s broker plugin.
 #
 # This file is the type's one definition; each release attaches it unchanged as
 # mqttlogin-crd.yaml. To install it under another API group, change spec.group and metadata.name
@@ -24,112 +24,65 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    name: v1
+    name: v2
     schema:
       openAPIV3Schema:
         properties:
           spec:
-            description: One MQTT login and its rights stated as trees. A missing rights list gives no rights of that kind.
+            description: 'One MQTT login and its access list. Deny wins: a publish to a topic needs an allow entry for publish whose filter matches it and no deny entry for publish whose filter matches it; a subscribe to a filter needs an allow entry for subscribe whose filter covers it and no deny entry for subscribe whose filter shares a topic with it. A shared subscription ($share/<group>/F or $oshare/<group>/F) is decided as a subscription to F. A missing or empty acl gives no rights.'
             properties:
-              clientId:
-                description: 'The login''s client id and username. Authoritative: the object''s name is only a key derived from it.'
-                maxLength: 128
-                minLength: 1
-                pattern: ^[^+#]+$
-                type: string
-              commands:
-                description: Command topics this login may send to, per tree.
+              acl:
+                description: The login's access entries, in any order (at most 64).
                 items:
                   properties:
-                    topics:
+                    actions:
+                      description: The actions the entry allows or denies.
                       items:
-                        maxLength: 256
-                        minLength: 1
-                        pattern: ^[^+#$/]+(/([^+#$/]+|\+))*(/#)?$
+                        enum:
+                        - publish
+                        - subscribe
                         type: string
-                      maxItems: 64
                       minItems: 1
                       type: array
                       x-kubernetes-list-type: set
-                    tree:
+                    effect:
+                      description: Whether the entry allows or denies its actions on its filter.
+                      enum:
+                      - allow
+                      - deny
+                      type: string
+                    filter:
+                      description: 'An MQTT topic filter: ''+'' only as a whole level, ''#'' only as the whole last level. A filter whose first level is ''+'' or ''#'' never matches a topic starting with ''$''. A filter may not name a shared subscription: an entry for F covers $share/<group>/F too.'
                       maxLength: 256
                       minLength: 1
-                      pattern: ^[^+#$/]+(/[^+#$/]+)*$
+                      pattern: '^(#|(\+|[^+#/\x00]*)(/(\+|[^+#/\x00]*))*(/#)?)$'
                       type: string
+                      x-kubernetes-validations:
+                      - message: 'name the filter after the group: an entry for F covers $share/<group>/F and $oshare/<group>/F too'
+                        rule: '!self.startsWith(''$share/'') && !self.startsWith(''$oshare/'')'
                   required:
-                  - tree
-                  - topics
+                  - filter
+                  - actions
+                  - effect
                   type: object
-                  x-kubernetes-validations:
-                  - message: every command topic lies inside its tree
-                    rule: self.topics.all(t, t == self.tree || t.startsWith(self.tree + '/'))
                 maxItems: 64
+                minItems: 0
                 type: array
-                x-kubernetes-list-map-keys:
-                - tree
-                x-kubernetes-list-type: map
-              contributes:
-                description: 'Shared trees this login contributes to: it may send anywhere in one except its status topic, and listen on that status topic.'
-                items:
-                  properties:
-                    statusTopic:
-                      maxLength: 256
-                      minLength: 1
-                      pattern: ^[^+#$/]+(/[^+#$/]+)*$
-                      type: string
-                    tree:
-                      maxLength: 256
-                      minLength: 1
-                      pattern: ^[^+#$/]+(/[^+#$/]+)*$
-                      type: string
-                  required:
-                  - tree
-                  - statusTopic
-                  type: object
-                  x-kubernetes-validations:
-                  - message: the status topic lies inside its tree
-                    rule: self.statusTopic.startsWith(self.tree + '/')
-                maxItems: 16
-                type: array
-                x-kubernetes-list-map-keys:
-                - tree
-                x-kubernetes-list-type: map
-              fingerprint:
-                description: Opaque; changes exactly when the login's password or client id changes. A session stamped with another fingerprint is ended.
-                maxLength: 64
-                minLength: 64
-                pattern: ^[0-9a-f]{64}$
+              clientId:
+                description: 'The login''s client id and username, without control characters. Authoritative: the object''s name is only a key derived from it.'
+                maxLength: 128
+                minLength: 1
+                pattern: '^[^\x00-\x1F\x7F-\x9F]+$'
                 type: string
-              owns:
-                description: 'Trees this login owns: it may send and listen anywhere in them.'
-                items:
-                  maxLength: 256
-                  minLength: 1
-                  pattern: ^[^+#$/]+(/[^+#$/]+)*$
-                  type: string
-                maxItems: 64
-                type: array
-                x-kubernetes-list-type: set
-              passwordSha256:
-                description: Lowercase hex SHA-256 of the login's password (UTF-8).
-                maxLength: 64
-                minLength: 64
-                pattern: ^[0-9a-f]{64}$
+              passwordHash:
+                description: 'The login''s password hash, <algorithm>:<lowercase hex>. Accepted today: sha256:<SHA-256 of the UTF-8 password>. A new hash ends the login''s open sessions.'
+                maxLength: 71
+                minLength: 71
+                pattern: ^sha256:[0-9a-f]{64}$
                 type: string
-              reads:
-                description: Trees this login may listen to anywhere.
-                items:
-                  maxLength: 256
-                  minLength: 1
-                  pattern: ^[^+#$/]+(/[^+#$/]+)*$
-                  type: string
-                maxItems: 64
-                type: array
-                x-kubernetes-list-type: set
             required:
             - clientId
-            - passwordSha256
-            - fingerprint
+            - passwordHash
             type: object
         required:
         - spec

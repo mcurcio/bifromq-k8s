@@ -2,8 +2,11 @@ package io.github.mcurcio.bifromq.k8s;
 
 import static io.github.mcurcio.bifromq.k8s.TestContexts.metric;
 import static io.github.mcurcio.bifromq.k8s.TestContexts.session;
-import static io.github.mcurcio.bifromq.k8s.core.Specs.fingerprint;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.stamp;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.allow;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.deny;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.withAcl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,7 +34,7 @@ import org.junit.jupiter.api.Test;
 class AuthProviderTest {
 
   private static final Instant T0 = Instant.parse("2026-12-03T12:00:00Z");
-  private static final String FP = fingerprint("1");
+  private static final String FP = stamp("pw-lamp");
 
   private MqttLoginContext context;
   private MqttLoginAuthProvider provider;
@@ -43,9 +46,12 @@ class AuthProviderTest {
   }
 
   private void read() {
-    Map<String, Object> lamp = login("lamp");
-    lamp.put("owns", List.of("lamp"));
-    lamp.put("reads", List.of("camera/events"));
+    Map<String, Object> lamp =
+        withAcl(
+            login("lamp"),
+            allow("lamp/#", "publish", "subscribe"),
+            deny("lamp/locked", "publish"),
+            allow("camera/events/#", "subscribe"));
     context.table().replaceAll(Map.of("mqtt/lamp", lamp), T0);
   }
 
@@ -87,7 +93,7 @@ class AuthProviderTest {
     assertTrue(r.hasOk(), r.toString());
     assertEquals(TestContexts.TENANT, r.getOk().getTenantId());
     assertEquals("lamp", r.getOk().getUserId());
-    assertEquals(Map.of("mqttlogin.fp", FP), r.getOk().getAttrsMap());
+    assertEquals(Map.of("mqttlogin.stamp", FP), r.getOk().getAttrsMap());
   }
 
   @Test
@@ -103,7 +109,7 @@ class AuthProviderTest {
                     .build())
             .join();
     assertTrue(ok.hasSuccess(), ok.toString());
-    assertEquals(Map.of("mqttlogin.fp", FP), ok.getSuccess().getAttrsMap());
+    assertEquals(Map.of("mqttlogin.stamp", FP), ok.getSuccess().getAttrsMap());
     MQTT5AuthResult bad =
         provider
             .auth(
@@ -169,21 +175,24 @@ class AuthProviderTest {
   }
 
   @Test
-  void publishFollowsMaySend() {
+  void publishFollowsTheAcl() {
     read();
     assertTrue(check(session("lamp", FP), pub("lamp/state")).hasGranted());
+    assertTrue(check(session("lamp", FP), pub("lamp/locked")).hasDenied(), "deny wins");
     CheckResult denied = check(session("lamp", FP), pub("camera/events"));
     assertTrue(denied.hasDenied());
     assertEquals(
-        1.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"not_granted\"}"));
+        2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"publish\",reason=\"not_granted\"}"));
   }
 
   @Test
-  void subscribeFollowsMayListen() {
+  void subscribeFollowsTheAcl() {
     read();
     assertTrue(check(session("lamp", FP), sub("camera/events/#")).hasGranted());
     assertTrue(check(session("lamp", FP), sub("lampx/#")).hasDenied());
-    assertTrue(check(session("lamp", FP), sub("$share/g/lamp/#")).hasDenied());
+    assertTrue(check(session("lamp", FP), sub("camera/#")).hasDenied(), "wider than the entry");
+    assertTrue(check(session("lamp", FP), sub("$share/g/lamp/#")).hasGranted(), "decided on lamp/#");
+    assertTrue(check(session("lamp", FP), sub("$share/g/camera/#")).hasDenied(), "decided on camera/#");
   }
 
   @Test
@@ -206,16 +215,16 @@ class AuthProviderTest {
     assertTrue(check(session("ghost", FP), pub("ghost/x")).hasDenied());
     assertTrue(check(session(null, null), sub("lamp/#")).hasDenied());
     assertEquals(
-        1.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"unknown_login\"}"));
+        1.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"publish\",reason=\"unknown_login\"}"));
   }
 
   @Test
   void aRotatedLoginIsDenied() {
     read();
-    assertTrue(check(session("lamp", fingerprint("old")), pub("lamp/x")).hasDenied());
+    assertTrue(check(session("lamp", stamp("old")), pub("lamp/x")).hasDenied());
     assertTrue(check(session("lamp", null), pub("lamp/x")).hasDenied());
     assertEquals(
-        2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"rotated\"}"));
+        2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"publish\",reason=\"rotated\"}"));
   }
 
   @Test

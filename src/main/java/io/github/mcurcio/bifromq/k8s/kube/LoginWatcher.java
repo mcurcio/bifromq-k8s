@@ -9,6 +9,7 @@ import io.fabric8.kubernetes.client.Config;
 import io.fabric8.kubernetes.client.ConfigBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientBuilder;
+import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.Watch;
 import io.fabric8.kubernetes.client.Watcher;
 import io.fabric8.kubernetes.client.WatcherException;
@@ -19,9 +20,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,7 +44,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class LoginWatcher implements AutoCloseable {
 
-  public static final String VERSION = "v1";
+  public static final String VERSION = "v2";
   public static final String PLURAL = "mqttlogins";
   public static final String KIND = "MqttLogin";
 
@@ -59,7 +63,8 @@ public final class LoginWatcher implements AutoCloseable {
         .build();
   }
 
-  private static final Logger LOG = LoggerFactory.getLogger(LoginWatcher.class);
+  /** How many causes of an error are logged. */
+  private static final int MAX_CAUSES = 8;
 
   /** Timings; tests shorten them, production uses the constants above. */
   record Timing(Duration backoffMin, Duration backoffMax, Duration fullReadInterval) {
@@ -76,8 +81,10 @@ public final class LoginWatcher implements AutoCloseable {
   private final String namespace;
   private final LoginTable table;
   private final PluginMetrics metrics;
+  private final ProblemLog problems;
   private final Clock clock;
   private final Timing timing;
+  private final Logger log;
   private final BlockingQueue<Signal> signals = new LinkedBlockingQueue<>();
   private volatile boolean closed;
   private Thread thread;
@@ -89,7 +96,7 @@ public final class LoginWatcher implements AutoCloseable {
       LoginTable table,
       PluginMetrics metrics,
       Clock clock) {
-    this(client, group, namespace, table, metrics, clock, Timing.DEFAULT);
+    this(client, group, namespace, table, metrics, clock, Timing.DEFAULT, LoggerFactory.getLogger(LoginWatcher.class));
   }
 
   LoginWatcher(
@@ -99,12 +106,15 @@ public final class LoginWatcher implements AutoCloseable {
       LoginTable table,
       PluginMetrics metrics,
       Clock clock,
-      Timing timing) {
+      Timing timing,
+      Logger log) {
     this.client = client;
     this.resource = resource(group);
     this.namespace = namespace;
     this.table = table;
     this.metrics = metrics;
+    this.problems = new ProblemLog(table, log::warn, log::info);
+    this.log = log;
     this.clock = clock;
     this.timing = timing;
   }
@@ -159,14 +169,17 @@ public final class LoginWatcher implements AutoCloseable {
         resourceVersion = list.getMetadata().getResourceVersion();
         Map<String, Map<String, Object>> specs = new HashMap<>();
         for (GenericKubernetesResource item : list.getItems()) {
-          specs.put(key(item), spec(item));
+          if (!deleted(item)) {
+            specs.put(key(item), spec(item));
+          }
         }
         table.replaceAll(specs, clock.instant());
+        problems.update();
         metrics.fullRead(true);
       } catch (RuntimeException e) {
         metrics.fullRead(false);
         table.markStale();
-        LOG.warn("Full read of {} in {} failed; retrying in {}", PLURAL, namespace, backoff, e);
+        log.warn("Full read of {} in {} failed: {}; retrying in {}", PLURAL, namespace, describe(e), backoff);
         if (await(backoff) == Signal.CLOSE) {
           return;
         }
@@ -182,7 +195,7 @@ public final class LoginWatcher implements AutoCloseable {
         watch = watch(resourceVersion, gate);
         signal = await(timing.fullReadInterval());
       } catch (RuntimeException e) {
-        LOG.warn("Watch of {} in {} failed to start", PLURAL, namespace, e);
+        log.warn("Watch of {} in {} failed to start: {}", PLURAL, namespace, describe(e));
         signal = Signal.WATCH_LOST;
       } finally {
         // Before the next full read: a late event of this watch must not land after it.
@@ -228,9 +241,18 @@ public final class LoginWatcher implements AutoCloseable {
                 gate.apply(
                     () -> {
                       switch (action) {
-                        case ADDED, MODIFIED ->
-                            table.upsert(key(resource), spec(resource), clock.instant());
-                        case DELETED -> table.remove(key(resource), clock.instant());
+                        case ADDED, MODIFIED -> {
+                          if (deleted(resource)) {
+                            table.remove(key(resource));
+                          } else {
+                            table.upsert(key(resource), spec(resource));
+                          }
+                          problems.update();
+                        }
+                        case DELETED -> {
+                          table.remove(key(resource));
+                          problems.update();
+                        }
                         case BOOKMARK -> table.confirm(clock.instant());
                         case ERROR -> lost();
                       }
@@ -239,7 +261,7 @@ public final class LoginWatcher implements AutoCloseable {
 
               @Override
               public void onClose(WatcherException cause) {
-                LOG.warn("Watch of {} in {} closed", PLURAL, namespace, cause);
+                log.warn("Watch of {} in {} closed: {}", PLURAL, namespace, describe(cause));
                 gate.apply(LoginWatcher.this::lost);
               }
 
@@ -273,6 +295,29 @@ public final class LoginWatcher implements AutoCloseable {
   private Duration next(Duration backoff) {
     Duration doubled = backoff.multipliedBy(2);
     return doubled.compareTo(timing.backoffMax()) > 0 ? timing.backoffMax() : doubled;
+  }
+
+  /**
+   * The error and its causes by type, with the API server's status code. Never their messages:
+   * fabric8 quotes a watch event it cannot read, password hash included.
+   */
+  private static String describe(Throwable error) {
+    return Stream.iterate(error, Objects::nonNull, Throwable::getCause)
+        .limit(MAX_CAUSES)
+        .map(
+            t ->
+                t instanceof KubernetesClientException k && k.getCode() > 0
+                    ? t.getClass().getSimpleName() + " (" + k.getCode() + ")"
+                    : t.getClass().getSimpleName())
+        .collect(Collectors.joining(", caused by "));
+  }
+
+  /**
+   * True once the object's deletion was asked for: it counts as removed from then on, so a finalizer
+   * that holds the object back does not keep its login working.
+   */
+  private static boolean deleted(GenericKubernetesResource resource) {
+    return resource.getMetadata().getDeletionTimestamp() != null;
   }
 
   /** The object's key in the table: namespace/name. */

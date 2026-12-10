@@ -1,34 +1,32 @@
 # One login: client id and username sensor-1, password "change-me". This password and its hash
-# are published: replace both (and the fingerprint) with a random password's before applying,
-# as the README's Quickstart does.
+# are published: replace both with a random password's before applying, as the README's
+# Quickstart does.
 #
-#   passwordSha256: printf %s 'change-me' | sha256sum
-#   fingerprint:    any 64 lowercase hex digits that change whenever the password or the client id
-#                   does; for example printf %s 'sensor-1:<passwordSha256>' | sha256sum
+#   passwordHash: sha256: followed by the output of printf %s 'change-me' | sha256sum
 #
-# Rights are topic trees. A tree is a topic prefix without wildcards; "inside a tree" means the
-# tree itself or anything under it after a '/'.
-apiVersion: mqtt.mcurcio.github.io/v1
+# Rights are an access list of MQTT topic filters. Deny wins: a deny entry overrides every allow
+# entry it overlaps, whatever the order. See the README's "The MqttLogin type".
+apiVersion: mqtt.mcurcio.github.io/v2
 kind: MqttLogin
 metadata:
   name: sensor-1
   namespace: mqtt
 spec:
   clientId: sensor-1
-  passwordSha256: e2186dbdb1bb4193608605e84f33208765b5693b55edd4f730a719a100eeea6f
-  fingerprint: 140c674a04f03acf67f7f4490ff688f1c389f6fd694103ce7f236c39d5f9d6f6
-  # Send and listen anywhere inside these trees.
-  owns:
-    - example/sensors/sensor-1
-  # Listen anywhere inside these trees.
-  reads:
-    - example/config
-  # Send only to these topics (MQTT filters: '+' levels and a final '#'), each inside its tree.
-  commands:
-    - tree: example/lights
-      topics:
-        - example/lights/+/set
-  # Send anywhere inside a shared tree except its status topic, and listen on the status topic.
-  contributes:
-    - tree: example/discovery
-      statusTopic: example/discovery/status
+  passwordHash: sha256:e2186dbdb1bb4193608605e84f33208765b5693b55edd4f730a719a100eeea6f
+  acl:
+    # Publish and subscribe anywhere under its own topics.
+    - filter: example/sensors/sensor-1/#
+      actions: [publish, subscribe]
+      effect: allow
+    # Listen to shared settings, except one branch.
+    - filter: example/config/#
+      actions: [subscribe]
+      effect: allow
+    - filter: example/config/secrets/#
+      actions: [subscribe]
+      effect: deny
+    # Send commands to any light.
+    - filter: example/lights/+/set
+      actions: [publish]
+      effect: allow

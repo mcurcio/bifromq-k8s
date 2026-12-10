@@ -31,8 +31,10 @@ class SchemaContractTest {
       crd = YAMLMapper.builder().build().readTree(in);
     }
     JsonNode versions = crd.path("spec").path("versions");
-    assertEquals(1, versions.size(), "one served version");
+    assertEquals(1, versions.size(), "one version");
     version = versions.get(0);
+    assertEquals(true, version.path("served").asBoolean());
+    assertEquals(true, version.path("storage").asBoolean());
     spec = version.path("schema").path("openAPIV3Schema").path("properties").path("spec");
   }
 
@@ -63,12 +65,9 @@ class SchemaContractTest {
   @Test
   void knownFields() {
     assertEquals(LoginValidator.KNOWN_FIELDS, names(spec.path("properties")));
-    JsonNode command = field("commands").path("items");
-    assertEquals(LoginValidator.COMMAND_FIELDS, names(command.path("properties")));
-    assertEquals(LoginValidator.COMMAND_FIELDS, strings(command.path("required")));
-    JsonNode contribute = field("contributes").path("items");
-    assertEquals(LoginValidator.CONTRIBUTE_FIELDS, names(contribute.path("properties")));
-    assertEquals(LoginValidator.CONTRIBUTE_FIELDS, strings(contribute.path("required")));
+    JsonNode entry = field(LoginValidator.FIELD_ACL).path("items");
+    assertEquals(LoginValidator.ACL_ENTRY_FIELDS, names(entry.path("properties")));
+    assertEquals(LoginValidator.ACL_ENTRY_FIELDS, strings(entry.path("required")));
   }
 
   @Test
@@ -80,72 +79,41 @@ class SchemaContractTest {
   }
 
   @Test
-  void checkValueAndFingerprint() {
-    for (String name : Set.of("passwordSha256", "fingerprint")) {
-      JsonNode node = field(name);
-      assertEquals(LoginValidator.HEX64_PATTERN, node.path("pattern").asString(), name);
-      assertEquals(LoginValidator.HEX64_LENGTH, node.path("minLength").asInt(), name);
-      assertEquals(LoginValidator.HEX64_LENGTH, node.path("maxLength").asInt(), name);
-    }
+  void passwordHash() {
+    JsonNode node = field(LoginValidator.FIELD_PASSWORD_HASH);
+    assertEquals(PasswordHash.PATTERN, node.path("pattern").asString());
+    assertEquals(PasswordHash.LENGTH, node.path("minLength").asInt());
+    assertEquals(PasswordHash.LENGTH, node.path("maxLength").asInt());
   }
 
   @Test
-  void ownsAndReads() {
-    assertTreeSet(field("owns"), LoginValidator.MAX_OWNS);
-    assertTreeSet(field("reads"), LoginValidator.MAX_READS);
+  void acl() {
+    JsonNode acl = field(LoginValidator.FIELD_ACL);
+    assertEquals("array", acl.path("type").asString());
+    assertEquals(LoginValidator.MIN_ACL, acl.path("minItems").asInt());
+    assertEquals(LoginValidator.MAX_ACL, acl.path("maxItems").asInt());
+    JsonNode entry = acl.path("items").path("properties");
+    JsonNode filter = entry.path(LoginValidator.FIELD_FILTER);
+    assertEquals(LoginValidator.FILTER_PATTERN, filter.path("pattern").asString());
+    assertEquals(LoginValidator.FILTER_MIN_LENGTH, filter.path("minLength").asInt());
+    assertEquals(LoginValidator.FILTER_MAX_LENGTH, filter.path("maxLength").asInt());
+    JsonNode actions = entry.path(LoginValidator.FIELD_ACTIONS);
+    assertEquals("set", actions.path("x-kubernetes-list-type").asString());
+    assertEquals(LoginValidator.MIN_ACTIONS, actions.path("minItems").asInt());
+    assertEquals(LoginValidator.ACTION_VALUES, strings(actions.path("items").path("enum")));
+    JsonNode effect = entry.path(LoginValidator.FIELD_EFFECT);
+    assertEquals(LoginValidator.EFFECT_VALUES, strings(effect.path("enum")));
   }
 
+  /** The validator implements exactly one CEL rule, on an entry's filter. */
   @Test
-  void commands() {
-    JsonNode commands = field("commands");
-    assertEquals(LoginValidator.MAX_COMMANDS, commands.path("maxItems").asInt());
-    assertEquals("map", commands.path("x-kubernetes-list-type").asString());
-    assertEquals(Set.of("tree"), strings(commands.path("x-kubernetes-list-map-keys")));
-    JsonNode item = commands.path("items");
-    assertTree(item.path("properties").path("tree"));
-    JsonNode topics = item.path("properties").path("topics");
-    assertEquals("set", topics.path("x-kubernetes-list-type").asString());
-    assertEquals(LoginValidator.MIN_COMMAND_TOPICS, topics.path("minItems").asInt());
-    assertEquals(LoginValidator.MAX_COMMAND_TOPICS, topics.path("maxItems").asInt());
-    JsonNode topic = topics.path("items");
-    assertEquals(LoginValidator.COMMAND_TOPIC_PATTERN, topic.path("pattern").asString());
-    assertEquals(LoginValidator.TOPIC_MIN_LENGTH, topic.path("minLength").asInt());
-    assertEquals(LoginValidator.TOPIC_MAX_LENGTH, topic.path("maxLength").asInt());
-  }
-
-  @Test
-  void contributes() {
-    JsonNode contributes = field("contributes");
-    assertEquals(LoginValidator.MAX_CONTRIBUTES, contributes.path("maxItems").asInt());
-    assertEquals("map", contributes.path("x-kubernetes-list-type").asString());
-    assertEquals(Set.of("tree"), strings(contributes.path("x-kubernetes-list-map-keys")));
-    assertTree(contributes.path("items").path("properties").path("tree"));
-    assertTree(contributes.path("items").path("properties").path("statusTopic"));
-  }
-
-  @Test
-  void celRules() {
+  void theOneCelRule() {
     Set<String> rules = new HashSet<>();
     collectRules(crd, rules);
-    assertEquals(LoginValidator.CEL_RULES, rules);
+    assertEquals(Set.of(LoginValidator.FILTER_RULE), rules);
+    JsonNode filter = field(LoginValidator.FIELD_ACL).path("items").path("properties").path(LoginValidator.FIELD_FILTER);
     assertEquals(
-        LoginValidator.COMMAND_CEL_RULE,
-        field("commands").path("items").path("x-kubernetes-validations").get(0).path("rule").asString());
-    assertEquals(
-        LoginValidator.CONTRIBUTE_CEL_RULE,
-        field("contributes").path("items").path("x-kubernetes-validations").get(0).path("rule").asString());
-  }
-
-  private static void assertTreeSet(JsonNode node, int max) {
-    assertEquals("set", node.path("x-kubernetes-list-type").asString());
-    assertEquals(max, node.path("maxItems").asInt());
-    assertTree(node.path("items"));
-  }
-
-  private static void assertTree(JsonNode node) {
-    assertEquals(LoginValidator.TREE_PATTERN, node.path("pattern").asString());
-    assertEquals(LoginValidator.TOPIC_MIN_LENGTH, node.path("minLength").asInt());
-    assertEquals(LoginValidator.TOPIC_MAX_LENGTH, node.path("maxLength").asInt());
+        LoginValidator.FILTER_RULE, filter.path("x-kubernetes-validations").path(0).path("rule").asString());
   }
 
   private static void collectRules(JsonNode node, Set<String> rules) {

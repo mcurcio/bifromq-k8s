@@ -1,7 +1,8 @@
 # Not a complete manifest: the parts of a broker pod template (in a StatefulSet or Deployment)
 # that install the plugin. The plugin image holds only the jar and is mounted as the broker's
 # plugins folder with an image volume (Kubernetes' ImageVolume feature), so the official broker
-# image runs unmodified. Pin the plugin image by version (or digest) in a real install.
+# image runs unmodified. Replace <version> with a release (the README's
+# Quickstart); deploy this in the namespace of the MqttLogin objects (mqtt in these examples).
 spec:
   # The service account examples/rbac.yaml binds.
   serviceAccountName: bifromq
@@ -21,7 +22,8 @@ spec:
           containerPort: 1883
         - name: plugin-status
           containerPort: 9180
-      # 200 once the plugin's first full read of the logins is done.
+      # 200 once the plugin's first full read of the logins is done. Keep this probe: it also keeps
+      # a broker whose plugin did not load, and so accepts everyone, out of the Service.
       readinessProbe:
         httpGet:
           path: /ready
@@ -37,7 +39,7 @@ spec:
   volumes:
     - name: plugins
       image:
-        reference: ghcr.io/mcurcio/bifromq-k8s:1.0.0
+        reference: ghcr.io/mcurcio/bifromq-k8s:<version>
         pullPolicy: IfNotPresent
     # A ConfigMap made from examples/bifromq-standalone.yml.
     - name: config

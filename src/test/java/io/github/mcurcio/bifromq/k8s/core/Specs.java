@@ -22,17 +22,21 @@ public final class Specs {
     }
   }
 
-  /** A 64-hex fingerprint derived from a short tag. */
-  public static String fingerprint(String tag) {
-    return sha256("fp:" + tag);
+  /** The passwordHash of {@code password}: "sha256:" and its SHA-256 in lowercase hex. */
+  public static String passwordHash(String password) {
+    return "sha256:" + sha256(password);
   }
 
-  /** A valid spec with no rights; password "pw-" + clientId, fingerprint of "1". */
+  /** The session stamp a login with {@code password} gets. */
+  public static String stamp(String password) {
+    return PasswordHash.parse(passwordHash(password)).sessionStamp();
+  }
+
+  /** A valid spec with no rights; password "pw-" + clientId. */
   public static Map<String, Object> login(String clientId) {
     Map<String, Object> spec = new LinkedHashMap<>();
     spec.put("clientId", clientId);
-    spec.put("passwordSha256", sha256("pw-" + clientId));
-    spec.put("fingerprint", fingerprint("1"));
+    spec.put("passwordHash", passwordHash("pw-" + clientId));
     return spec;
   }
 
@@ -48,18 +52,27 @@ public final class Specs {
     return copy;
   }
 
-  public static Map<String, Object> command(String tree, String... topics) {
+  /** An {@code acl[]} entry. */
+  public static Map<String, Object> entry(String effect, String filter, String... actions) {
     Map<String, Object> entry = new LinkedHashMap<>();
-    entry.put("tree", tree);
-    entry.put("topics", List.of(topics));
+    entry.put("filter", filter);
+    entry.put("actions", List.of(actions));
+    entry.put("effect", effect);
     return entry;
   }
 
-  public static Map<String, Object> contribute(String tree, String statusTopic) {
-    Map<String, Object> entry = new LinkedHashMap<>();
-    entry.put("tree", tree);
-    entry.put("statusTopic", statusTopic);
-    return entry;
+  public static Map<String, Object> allow(String filter, String... actions) {
+    return entry("allow", filter, actions);
+  }
+
+  public static Map<String, Object> deny(String filter, String... actions) {
+    return entry("deny", filter, actions);
+  }
+
+  /** {@code spec} with these {@code acl} entries. */
+  @SafeVarargs
+  public static Map<String, Object> withAcl(Map<String, Object> spec, Map<String, Object>... entries) {
+    return with(spec, "acl", List.of(entries));
   }
 
   public static LoginRecord record(Map<String, Object> spec) {

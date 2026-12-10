@@ -3,6 +3,7 @@ package io.github.mcurcio.bifromq.k8s.kube;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
+import io.github.mcurcio.bifromq.k8s.core.StartUp;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -13,7 +14,8 @@ import java.util.concurrent.Executors;
 
 /**
  * The plugin's read-only status port: {@code /ready} (200 once the first full read is done, and
- * still 200 while the table is stale; 503 before) and {@code /metrics} (Prometheus text format).
+ * still 200 while the table is stale; 503 before, and 503 with the reason when the plugin could not
+ * start) and {@code /metrics} (Prometheus text format).
  * Nothing else is served.
  */
 public final class StatusServer implements AutoCloseable {
@@ -33,19 +35,21 @@ public final class StatusServer implements AutoCloseable {
    * Binds 0.0.0.0:{@code port} ({@code MQTTLOGIN_STATUS_PORT}; 0 picks a free port, for tests) and
    * starts serving on threads made here.
    */
-  public StatusServer(LoginTable table, PluginMetrics metrics, int port) throws IOException {
+  public StatusServer(LoginTable table, StartUp startUp, PluginMetrics metrics, int port) throws IOException {
     server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
     executor = Executors.newFixedThreadPool(2, new PluginThreads("mqtt-login-status"));
     server.setExecutor(executor);
     server.createContext(
         READY_PATH,
         exchange -> {
-          boolean ready = table.firstReadDone();
+          boolean ready = !startUp.failed() && table.firstReadDone();
+          String body =
+              ready ? "ready" : startUp.failure().map(reason -> "broken: " + reason).orElse("first read not done");
           respond(
               exchange,
               ready ? OK : UNAVAILABLE,
               "text/plain; charset=utf-8",
-              (ready ? "ready\n" : "first read not done\n").getBytes(StandardCharsets.UTF_8));
+              (body + "\n").getBytes(StandardCharsets.UTF_8));
         });
     server.createContext(
         METRICS_PATH,

@@ -1,92 +1,77 @@
 package io.github.mcurcio.bifromq.k8s.core;
 
+import io.github.mcurcio.bifromq.k8s.core.AclEntry.Action;
+import io.github.mcurcio.bifromq.k8s.core.AclEntry.Effect;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
- * Re-applies the MqttLogin schema (deploy/mqttlogin-crd.yaml, version v1) to one object's spec:
- * every pattern, bound, required field, list uniqueness (the schema's {@code set} and {@code map}
- * list types) and CEL rule. An unknown field is invalid too, so a spec this plugin does not fully
- * understand never grants anything. The constants equal the schema's; SchemaContractTest reads the
+ * Re-applies the MqttLogin schema (deploy/mqttlogin-crd.yaml, version v2) to one object's spec:
+ * every pattern, bound, enum, required field, list uniqueness (the schema's {@code set} list type)
+ * and its one CEL rule ({@link #FILTER_RULE}). An unknown field is invalid too, so a spec this plugin does
+ * not fully understand never grants anything. The constants equal the schema's; SchemaContractTest reads the
  * type definition and fails when they drift.
  */
 public final class LoginValidator {
 
   public static final String FIELD_CLIENT_ID = "clientId";
-  public static final String FIELD_PASSWORD_SHA256 = "passwordSha256";
-  public static final String FIELD_FINGERPRINT = "fingerprint";
-  public static final String FIELD_OWNS = "owns";
-  public static final String FIELD_READS = "reads";
-  public static final String FIELD_COMMANDS = "commands";
-  public static final String FIELD_CONTRIBUTES = "contributes";
-  public static final String FIELD_TREE = "tree";
-  public static final String FIELD_TOPICS = "topics";
-  public static final String FIELD_STATUS_TOPIC = "statusTopic";
+  public static final String FIELD_PASSWORD_HASH = "passwordHash";
+  public static final String FIELD_ACL = "acl";
+  public static final String FIELD_FILTER = "filter";
+  public static final String FIELD_ACTIONS = "actions";
+  public static final String FIELD_EFFECT = "effect";
 
   /** The spec's required fields. */
-  public static final Set<String> REQUIRED_FIELDS =
-      Set.of(FIELD_CLIENT_ID, FIELD_PASSWORD_SHA256, FIELD_FINGERPRINT);
+  public static final Set<String> REQUIRED_FIELDS = Set.of(FIELD_CLIENT_ID, FIELD_PASSWORD_HASH);
 
   /** Every field the spec may hold. */
   public static final Set<String> KNOWN_FIELDS =
-      Set.of(
-          FIELD_CLIENT_ID,
-          FIELD_PASSWORD_SHA256,
-          FIELD_FINGERPRINT,
-          FIELD_OWNS,
-          FIELD_READS,
-          FIELD_COMMANDS,
-          FIELD_CONTRIBUTES);
+      Set.of(FIELD_CLIENT_ID, FIELD_PASSWORD_HASH, FIELD_ACL);
 
-  /** Every field (all required) of a {@code commands[]} entry. */
-  public static final Set<String> COMMAND_FIELDS = Set.of(FIELD_TREE, FIELD_TOPICS);
+  /** Every field (all required) of an {@code acl[]} entry. */
+  public static final Set<String> ACL_ENTRY_FIELDS = Set.of(FIELD_FILTER, FIELD_ACTIONS, FIELD_EFFECT);
 
-  /** Every field (all required) of a {@code contributes[]} entry. */
-  public static final Set<String> CONTRIBUTE_FIELDS = Set.of(FIELD_TREE, FIELD_STATUS_TOPIC);
+  /** The values of {@code acl[].actions[]}. */
+  public static final Set<String> ACTION_VALUES = values(Action.class);
 
-  public static final String CLIENT_ID_PATTERN = "^[^+#]+$";
+  /** The values of {@code acl[].effect}. */
+  public static final Set<String> EFFECT_VALUES = values(Effect.class);
+
+  /** A client id: anything but control characters (U+0000-U+001F, U+007F-U+009F). */
+  public static final String CLIENT_ID_PATTERN = "^[^\\x00-\\x1F\\x7F-\\x9F]+$";
   public static final int CLIENT_ID_MIN_LENGTH = 1;
   public static final int CLIENT_ID_MAX_LENGTH = 128;
 
-  /** passwordSha256 and fingerprint: 64 lowercase hex digits. */
-  public static final String HEX64_PATTERN = "^[0-9a-f]{64}$";
-  public static final int HEX64_LENGTH = 64;
+  /** An entry's filter: {@link TopicFilters#FILTER_PATTERN}. */
+  public static final String FILTER_PATTERN = TopicFilters.FILTER_PATTERN;
 
-  /** A tree (owns[], reads[], a command or contribute tree, a status topic): no wildcard, no '$'. */
-  public static final String TREE_PATTERN = "^[^+#$/]+(/[^+#$/]+)*$";
+  /**
+   * The schema's CEL rule on a filter. A subscription is decided on the filter after its group, so an
+   * entry that names a shared-subscription prefix would never apply, and a deny would do nothing.
+   */
+  public static final String FILTER_RULE =
+      TopicFilters.SHARE_PREFIXES.stream()
+          .map(prefix -> "!self.startsWith('" + prefix + "')")
+          .collect(Collectors.joining(" && "));
 
-  /** A command topic: an MQTT filter of whole levels, '+' levels and a final '#'. */
-  public static final String COMMAND_TOPIC_PATTERN = "^[^+#$/]+(/([^+#$/]+|\\+))*(/#)?$";
+  public static final int FILTER_MIN_LENGTH = 1;
+  public static final int FILTER_MAX_LENGTH = 256;
 
-  /** Length bounds of a tree, a status topic and a command topic. */
-  public static final int TOPIC_MIN_LENGTH = 1;
-  public static final int TOPIC_MAX_LENGTH = 256;
-
-  public static final int MAX_OWNS = 64;
-  public static final int MAX_READS = 64;
-  public static final int MAX_COMMANDS = 64;
-  public static final int MIN_COMMAND_TOPICS = 1;
-  public static final int MAX_COMMAND_TOPICS = 64;
-  public static final int MAX_CONTRIBUTES = 16;
-
-  /** Every command topic lies inside its tree (on each commands[] entry). */
-  public static final String COMMAND_CEL_RULE =
-      "self.topics.all(t, t == self.tree || t.startsWith(self.tree + '/'))";
-
-  /** The status topic lies inside its tree (on each contributes[] entry). */
-  public static final String CONTRIBUTE_CEL_RULE = "self.statusTopic.startsWith(self.tree + '/')";
-
-  /** The schema's CEL rules, as written in it. */
-  public static final Set<String> CEL_RULES = Set.of(COMMAND_CEL_RULE, CONTRIBUTE_CEL_RULE);
+  public static final int MIN_ACL = 0;
+  public static final int MAX_ACL = 64;
+  public static final int MIN_ACTIONS = 1;
 
   private static final Pattern CLIENT_ID = Pattern.compile(CLIENT_ID_PATTERN);
-  private static final Pattern HEX64 = Pattern.compile(HEX64_PATTERN);
-  private static final Pattern TREE = Pattern.compile(TREE_PATTERN);
-  private static final Pattern COMMAND_TOPIC = Pattern.compile(COMMAND_TOPIC_PATTERN);
+  private static final Pattern PASSWORD_HASH = Pattern.compile(PasswordHash.PATTERN);
+  private static final Pattern FILTER = Pattern.compile(FILTER_PATTERN);
 
   private LoginValidator() {}
 
@@ -98,7 +83,7 @@ public final class LoginValidator {
       return new Validation.Invalid(e.getMessage());
     } catch (RuntimeException e) {
       // A shape no rule above names: unreadable, so it gives no rights.
-      return new Validation.Invalid("unreadable spec: " + e);
+      return new Validation.Invalid("unreadable spec: " + e.getClass().getName());
     }
   }
 
@@ -114,100 +99,75 @@ public final class LoginValidator {
             CLIENT_ID,
             CLIENT_ID_MIN_LENGTH,
             CLIENT_ID_MAX_LENGTH);
-    String passwordSha256 =
-        string(
-            spec.get(FIELD_PASSWORD_SHA256),
-            FIELD_PASSWORD_SHA256,
-            HEX64,
-            HEX64_LENGTH,
-            HEX64_LENGTH);
-    String fingerprint =
-        string(spec.get(FIELD_FINGERPRINT), FIELD_FINGERPRINT, HEX64, HEX64_LENGTH, HEX64_LENGTH);
-    List<String> owns = treeSet(spec, FIELD_OWNS, MAX_OWNS);
-    List<String> reads = treeSet(spec, FIELD_READS, MAX_READS);
-    List<CommandEntry> commands = commands(spec);
-    List<ContributeEntry> contributes = contributes(spec);
-    return new LoginRecord(clientId, passwordSha256, fingerprint, owns, reads, commands, contributes);
-  }
-
-  private static List<String> treeSet(Map<String, Object> spec, String field, int max) {
-    if (!spec.containsKey(field)) {
-      return List.of();
-    }
-    List<?> items = list(spec.get(field), field, 0, max);
-    List<String> trees = new ArrayList<>(items.size());
-    for (int i = 0; i < items.size(); i++) {
-      trees.add(tree(items.get(i), field + "[" + i + "]"));
-    }
-    requireUnique(trees, field);
-    return trees;
-  }
-
-  private static List<CommandEntry> commands(Map<String, Object> spec) {
-    if (!spec.containsKey(FIELD_COMMANDS)) {
-      return List.of();
-    }
-    List<?> items = list(spec.get(FIELD_COMMANDS), FIELD_COMMANDS, 0, MAX_COMMANDS);
-    List<CommandEntry> commands = new ArrayList<>(items.size());
-    List<String> trees = new ArrayList<>(items.size());
-    for (int i = 0; i < items.size(); i++) {
-      String where = FIELD_COMMANDS + "[" + i + "]";
-      Map<String, Object> entry = map(items.get(i), where);
-      requireOnlyFields(entry, COMMAND_FIELDS, COMMAND_FIELDS, where);
-      String tree = tree(entry.get(FIELD_TREE), where + "." + FIELD_TREE);
-      String topicsWhere = where + "." + FIELD_TOPICS;
-      List<?> rawTopics =
-          list(entry.get(FIELD_TOPICS), topicsWhere, MIN_COMMAND_TOPICS, MAX_COMMAND_TOPICS);
-      List<String> topics = new ArrayList<>(rawTopics.size());
-      for (int j = 0; j < rawTopics.size(); j++) {
-        String topic =
+    PasswordHash passwordHash =
+        PasswordHash.parse(
             string(
-                rawTopics.get(j),
-                topicsWhere + "[" + j + "]",
-                COMMAND_TOPIC,
-                TOPIC_MIN_LENGTH,
-                TOPIC_MAX_LENGTH);
-        // COMMAND_CEL_RULE
-        if (!(topic.equals(tree) || topic.startsWith(tree + "/"))) {
-          throw new InvalidSpec(where + ": command topic '" + topic + "' is outside tree '" + tree + "'");
-        }
-        topics.add(topic);
-      }
-      requireUnique(topics, topicsWhere);
-      trees.add(tree);
-      commands.add(new CommandEntry(tree, topics));
-    }
-    requireUnique(trees, FIELD_COMMANDS + "[].tree");
-    return commands;
+                spec.get(FIELD_PASSWORD_HASH),
+                FIELD_PASSWORD_HASH,
+                PASSWORD_HASH,
+                PasswordHash.LENGTH,
+                PasswordHash.LENGTH));
+    return new LoginRecord(clientId, passwordHash, acl(spec));
   }
 
-  private static List<ContributeEntry> contributes(Map<String, Object> spec) {
-    if (!spec.containsKey(FIELD_CONTRIBUTES)) {
+  private static List<AclEntry> acl(Map<String, Object> spec) {
+    if (!spec.containsKey(FIELD_ACL)) {
       return List.of();
     }
-    List<?> items = list(spec.get(FIELD_CONTRIBUTES), FIELD_CONTRIBUTES, 0, MAX_CONTRIBUTES);
-    List<ContributeEntry> contributes = new ArrayList<>(items.size());
-    List<String> trees = new ArrayList<>(items.size());
+    List<?> items = list(spec.get(FIELD_ACL), FIELD_ACL, MIN_ACL, MAX_ACL);
+    List<AclEntry> acl = new ArrayList<>(items.size());
     for (int i = 0; i < items.size(); i++) {
-      String where = FIELD_CONTRIBUTES + "[" + i + "]";
+      String where = FIELD_ACL + "[" + i + "]";
       Map<String, Object> entry = map(items.get(i), where);
-      requireOnlyFields(entry, CONTRIBUTE_FIELDS, CONTRIBUTE_FIELDS, where);
-      String tree = tree(entry.get(FIELD_TREE), where + "." + FIELD_TREE);
-      String statusTopic = tree(entry.get(FIELD_STATUS_TOPIC), where + "." + FIELD_STATUS_TOPIC);
-      // CONTRIBUTE_CEL_RULE
-      if (!statusTopic.startsWith(tree + "/")) {
+      requireOnlyFields(entry, ACL_ENTRY_FIELDS, ACL_ENTRY_FIELDS, where);
+      String filter =
+          string(
+              entry.get(FIELD_FILTER),
+              where + "." + FIELD_FILTER,
+              FILTER,
+              FILTER_MIN_LENGTH,
+              FILTER_MAX_LENGTH);
+      if (TopicFilters.isShared(filter)) {
         throw new InvalidSpec(
-            where + ": status topic '" + statusTopic + "' is outside tree '" + tree + "'");
+            where + "." + FIELD_FILTER + " names a shared subscription; name the filter after its group");
       }
-      trees.add(tree);
-      contributes.add(new ContributeEntry(tree, statusTopic));
+      String actionsWhere = where + "." + FIELD_ACTIONS;
+      List<?> rawActions = list(entry.get(FIELD_ACTIONS), actionsWhere, MIN_ACTIONS, Integer.MAX_VALUE);
+      List<String> actionValues = new ArrayList<>(rawActions.size());
+      Set<Action> actions = EnumSet.noneOf(Action.class);
+      for (int j = 0; j < rawActions.size(); j++) {
+        String value = enumValue(rawActions.get(j), actionsWhere + "[" + j + "]");
+        actionValues.add(value);
+        actions.add(constant(Action.class, value, actionsWhere + "[" + j + "]"));
+      }
+      requireUnique(actionValues, actionsWhere);
+      String effectWhere = where + "." + FIELD_EFFECT;
+      Effect effect =
+          constant(Effect.class, enumValue(entry.get(FIELD_EFFECT), effectWhere), effectWhere);
+      acl.add(new AclEntry(filter, actions, effect));
     }
-    requireUnique(trees, FIELD_CONTRIBUTES + "[].tree");
-    return contributes;
+    return acl;
   }
 
-  private static String tree(Object value, String where) {
-    return string(value, where, TREE, TOPIC_MIN_LENGTH, TOPIC_MAX_LENGTH);
+  private static String enumValue(Object value, String where) {
+    if (!(value instanceof String s)) {
+      throw new InvalidSpec(where + " is not a string");
+    }
+    return s;
+  }
+
+  private static <E extends Enum<E>> E constant(Class<E> type, String value, String where) {
+    return AclEntry.parse(type, value)
+        .orElseThrow(
+            () -> new InvalidSpec(where + " is not one of " + values(type)));
+  }
+
+  private static <E extends Enum<E>> Set<String> values(Class<E> type) {
+    Set<String> values = new LinkedHashSet<>();
+    for (E constant : type.getEnumConstants()) {
+      values.add(AclEntry.value(constant));
+    }
+    return Collections.unmodifiableSet(values);
   }
 
   private static String string(Object value, String where, Pattern pattern, int min, int max) {
@@ -252,7 +212,7 @@ public final class LoginValidator {
       Map<String, Object> object, Set<String> known, Set<String> required, String where) {
     for (String key : object.keySet()) {
       if (!known.contains(key)) {
-        throw new InvalidSpec(where + " has unknown field '" + key + "'");
+        throw new InvalidSpec(where + " has an unknown field");
       }
     }
     for (String key : required) {
@@ -266,12 +226,15 @@ public final class LoginValidator {
     Set<String> seen = new HashSet<>();
     for (String value : values) {
       if (!seen.add(value)) {
-        throw new InvalidSpec(where + " repeats '" + value + "'");
+        throw new InvalidSpec(where + " repeats a value");
       }
     }
   }
 
-  /** Control flow inside {@link #validate}: never escapes it. */
+  /**
+   * Control flow inside {@link #validate}: never escapes it. The reason is logged, so it names fields
+   * and rules, never a value or field name from the object: that may be a hash, or forge a log line.
+   */
   private static final class InvalidSpec extends RuntimeException {
     private static final long serialVersionUID = 1L;
 

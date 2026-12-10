@@ -1,7 +1,9 @@
 package io.github.mcurcio.bifromq.k8s.kube;
 
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.with;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
@@ -14,12 +16,21 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.server.mock.KubernetesMockServer;
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
 import io.github.mcurcio.bifromq.k8s.core.MutableClock;
+import io.github.mcurcio.bifromq.k8s.core.StartUp;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.event.SubstituteLoggingEvent;
+import org.slf4j.helpers.MessageFormatter;
+import org.slf4j.helpers.SubstituteLogger;
 
 /**
  * The watcher against fabric8's mock API server (expectations, in order). The group is not the
@@ -29,7 +40,7 @@ class LoginWatcherTest {
 
   private static final String GROUP = "mqtt.example.com";
   private static final String NS = "mqtt";
-  private static final String LIST_PATH = "/apis/" + GROUP + "/v1/namespaces/mqtt/mqttlogins";
+  private static final String LIST_PATH = "/apis/" + GROUP + "/v2/namespaces/mqtt/mqttlogins";
   private static final Duration WAIT = Duration.ofSeconds(10);
   /** How long a scripted watch stays open after its events (the mock closes it at the end). */
   private static final int OPEN_MS = 2_000;
@@ -41,6 +52,7 @@ class LoginWatcherTest {
   private LoginTable table;
   private PluginMetrics metrics;
   private LoginWatcher watcher;
+  private final Queue<SubstituteLoggingEvent> logged = new ConcurrentLinkedQueue<>();
 
   @BeforeEach
   void setUp() {
@@ -48,7 +60,7 @@ class LoginWatcherTest {
     server.init();
     client = LoginWatcher.clientFor(server.createClient().getConfiguration());
     table = new LoginTable(new MutableClock(Instant.parse("2026-12-03T12:00:00Z")));
-    metrics = new PluginMetrics(table);
+    metrics = new PluginMetrics(table, new StartUp());
   }
 
   @AfterEach
@@ -61,13 +73,28 @@ class LoginWatcherTest {
   }
 
   private void start(LoginWatcher.Timing timing) {
-    watcher = new LoginWatcher(client, GROUP, NS, table, metrics, java.time.Clock.systemUTC(), timing);
+    watcher = new LoginWatcher(client, GROUP, NS, table, metrics, java.time.Clock.systemUTC(), timing,
+            new SubstituteLogger("test", logged, false));
     watcher.start();
+  }
+
+  /** Everything the watcher logged, stack traces included, one event per line. */
+  private String log() {
+    StringWriter out = new StringWriter();
+    PrintWriter lines = new PrintWriter(out);
+    for (SubstituteLoggingEvent event : logged) {
+      lines.println(
+          event.getLevel() + " " + MessageFormatter.basicArrayFormat(event.getMessage(), event.getArgumentArray()));
+      if (event.getThrowable() != null) {
+        event.getThrowable().printStackTrace(lines);
+      }
+    }
+    return out.toString();
   }
 
   private static GenericKubernetesResource object(String clientId, String resourceVersion) {
     return new GenericKubernetesResourceBuilder()
-        .withApiVersion(GROUP + "/v1")
+        .withApiVersion(GROUP + "/v2")
         .withKind("MqttLogin")
         .withNewMetadata()
         .withNamespace(NS)
@@ -80,7 +107,7 @@ class LoginWatcherTest {
 
   private static GenericKubernetesResourceList list(String resourceVersion, String... clientIds) {
     GenericKubernetesResourceList list = new GenericKubernetesResourceList();
-    list.setApiVersion(GROUP + "/v1");
+    list.setApiVersion(GROUP + "/v2");
     list.setKind("MqttLoginList");
     list.setMetadata(new ListMetaBuilder().withResourceVersion(resourceVersion).build());
     for (String c : clientIds) {
@@ -89,13 +116,21 @@ class LoginWatcherTest {
     return list;
   }
 
+  /** {@code clientId}'s object after its deletion was asked for, held back by a finalizer. */
+  private static GenericKubernetesResource terminating(String clientId, String resourceVersion) {
+    GenericKubernetesResource object = object(clientId, resourceVersion);
+    object.getMetadata().setFinalizers(List.of("example.com/hold"));
+    object.getMetadata().setDeletionTimestamp("2026-12-03T12:00:00Z");
+    return object;
+  }
+
   private static String watchPath(String resourceVersion) {
     return LIST_PATH + "?allowWatchBookmarks=true&resourceVersion=" + resourceVersion + "&watch=true";
   }
 
   private static GenericKubernetesResource bookmark(String resourceVersion) {
     return new GenericKubernetesResourceBuilder()
-        .withApiVersion(GROUP + "/v1")
+        .withApiVersion(GROUP + "/v2")
         .withKind("MqttLogin")
         .withNewMetadata()
         .withResourceVersion(resourceVersion)
@@ -157,6 +192,62 @@ class LoginWatcherTest {
   }
 
   @Test
+  void anObjectBeingDeletedCountsAsRemoved() throws Exception {
+    GenericKubernetesResourceList read = list("10", "a", "b");
+    read.getItems().add(terminating("held", "10"));
+    server.expect().get().withPath(LIST_PATH).andReturn(200, read).once();
+    server
+        .expect()
+        .get()
+        .withPath(watchPath("10"))
+        .andUpgradeToWebSocket()
+        .open()
+        .waitFor(200)
+        .andEmit(new WatchEvent(terminating("a", "11"), "MODIFIED"))
+        .waitFor(OPEN_MS)
+        .andEmit(new WatchEvent(bookmark("12"), "BOOKMARK"))
+        .done()
+        .once();
+    start(FAST);
+
+    await("first read", table::firstReadDone);
+    assertTrue(table.lookup("held").isEmpty(), "in the full read");
+    await("a removed while its finalizer holds it", () -> table.lookup("a").isEmpty());
+    assertTrue(table.lookup("b").isPresent());
+    assertEquals(1.0, fullReads("success"), "by the watch event, not a later read");
+  }
+
+  @Test
+  void anObjectInvalidAtTheFirstReadIsLogged() throws Exception {
+    GenericKubernetesResourceList read = list("10", "a", "bad");
+    read.getItems().get(1).setAdditionalProperty("spec", with(login("bad"), "acl", "x"));
+    server.expect().get().withPath(LIST_PATH).andReturn(200, read).once();
+    server.expect().get().withPath(watchPath("10")).andUpgradeToWebSocket().open().waitFor(OPEN_MS).andEmit(
+        new WatchEvent(bookmark("11"), "BOOKMARK")).done().once();
+    start(FAST);
+
+    await("the warning", () -> log().contains("WARN MqttLogin mqtt/bad gives no rights: acl is not a list"));
+    assertFalse(log().contains("mqtt/a "), log());
+  }
+
+  @Test
+  void anUnreadableWatchEventIsNotQuotedInTheLog() throws Exception {
+    server.expect().get().withPath(LIST_PATH).andReturn(200, list("10", "a")).once();
+    // An event whose object is not an MqttLogin: fabric8 quotes it whole in its exception.
+    String hash = "sha256:" + "ab".repeat(32);
+    server.expect().get().withPath(watchPath("10")).andUpgradeToWebSocket().open().waitFor(100).andEmit(
+        "{\"type\":\"ADDED\",\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Status\",\"spec\":{\"passwordHash\":\""
+            + hash + "\"}}}").done().once();
+    server.expect().get().withPath(LIST_PATH).andReturn(500, "boom").always();
+    start(FAST);
+
+    await("the watch closed and the read after it failed", () -> fullReads("failure") >= 1.0 && log().contains("retrying"));
+    assertFalse(log().contains("abab"), log());
+    assertTrue(log().contains("WARN Watch of mqttlogins in mqtt closed: WatcherException"), log());
+    assertTrue(log().contains("KubernetesClientException (500)"), log());
+  }
+
+  @Test
   void aGoneTypeMakesTheTableStaleNotEmptyThenItResyncs() throws Exception {
     server.expect().get().withPath(LIST_PATH).andReturn(200, list("10", "a", "b")).once();
     // The watch closes at once: the type was deleted.
@@ -187,7 +278,7 @@ class LoginWatcherTest {
 
     await("confirmed again", () -> table.state() == LoginTable.State.CONFIRMED && table.lookup("c").isPresent());
     assertTrue(table.lookup("a").isPresent());
-    // b left: a single removal is not held.
+    // b left the re-read: its login is gone.
     assertTrue(table.lookup("b").isEmpty());
     assertEquals(2.0, fullReads("success"));
   }

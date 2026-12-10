@@ -1,5 +1,5 @@
-# The broker settings the plugin needs, in BifroMQ's conf/standalone.yml. Only the auth provider
-# is named here: the broker picks up the plugin's client balancer on its own (it uses the first
+# The broker settings the plugin needs, in BifroMQ's conf/standalone.yml. Of the plugin's
+# extensions only the auth provider is named here: the broker picks up the plugin's client balancer on its own (it uses the first
 # client balancer it finds, so install no other plugin that provides one).
 #
 # Two more settings are JVM system properties, passed through the official start script's
@@ -17,3 +17,8 @@ mqttServiceConfig:
 # The broker refuses to start without a cluster environment name.
 clusterConfig:
   env: "example"
+
+# Off: the broker's HTTP API (port 8091, on by default) asks for no login, and lets anyone who
+# reaches it publish to any topic and close any connection, past the plugin.
+apiServerConfig:
+  enable: false

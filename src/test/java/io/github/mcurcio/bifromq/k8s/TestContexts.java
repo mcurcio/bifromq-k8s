@@ -44,14 +44,14 @@ final class TestContexts {
     return context;
   }
 
-  static ClientInfo session(String userId, String fingerprint) {
+  static ClientInfo session(String userId, String stamp) {
     ClientInfo.Builder b = ClientInfo.newBuilder().setTenantId(TENANT).setType("mqtt");
     if (userId != null) {
       b.putMetadata("userId", userId);
       b.putMetadata("clientId", userId);
     }
-    if (fingerprint != null) {
-      b.putMetadata("mqttlogin.fp", fingerprint);
+    if (stamp != null) {
+      b.putMetadata("mqttlogin.stamp", stamp);
     }
     return b.build();
   }

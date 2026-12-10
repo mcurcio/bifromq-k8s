@@ -26,6 +26,7 @@ status is 0 only when every check passes.
 |---|---|---|
 | `livetest-k3s` | `rancher/k3s` | a cluster's API server |
 | `livetest-bifromq` | `apache/bifromq:4.0.1-incubating` | one broker pod |
+| `livetest-broken` | the same | a broker pod whose plugin cannot start |
 | `livetest-mqtt`, `livetest-sub-*` | `eclipse-mosquitto` | MQTT clients (3.1.1 and 5) |
 
 - **The type** is `deploy/mqttlogin-crd.yaml`, installed under the group `mqtt.example.com`
@@ -39,8 +40,8 @@ status is 0 only when every check passes.
 - **The plugin** is the plugin image mounted over the broker's `plugins` folder
   (`--mount type=image`, Docker's equivalent of a pod's image volume), which hides the image's
   demo plugin.
-- **The broker settings** are `standalone.yml` (the auth provider; a cluster environment name,
-  which the broker requires) and, through the official start script's environment,
+- **The broker settings** are `standalone.yml` (the auth provider; the HTTP API off; a cluster
+  environment name, which the broker requires) and, through the official start script's environment,
   `EXTRA_JVM_OPTS="-Dclient_redirect_check_interval_seconds=5 -DByPassPermCheckError=false"` and
   `JVM_HEAP_OPTS`.
 
@@ -51,29 +52,46 @@ status is 0 only when every check passes.
    `MqttLoginClientBalancer` as client balancer; nothing names the demo plugin; the type exists
    only under the configured group; the first full read succeeded.
 5. **The JVM options reach the JVM**: each option is on PID 1's command line, and the broker logs
-   `client_redirect_check_interval_seconds=5` and `ByPassPermCheckError=false` as in effect.
+   `client_redirect_check_interval_seconds=5` and `ByPassPermCheckError=false` as in effect. The
+   broker's HTTP API is off: a publish through it, which would need no login, is refused a connection.
 2. **Logins and rights**: right password accepted (3.1.1 and 5); wrong password refused (CONNACK
-   4 and 134); a client id other than the user name refused (5); a publish outside the login's
-   trees refused (MQTT 5: PUBACK 135; MQTT 3.1.1: the broker closes the connection, as 3.1.1 has
-   no refusal code); a granted read arrives; listening on `#`, `$SYS/#` or a sibling prefix
-   refused (SUBACK 128 and 135). The API server itself refuses an object whose command topic lies
-   outside its tree (the type's CEL rule) and accepts one inside it (a server-side dry run).
+   4 and 134); a client id other than the user name refused (5); a publish no entry allows refused
+   (MQTT 5: PUBACK 135; MQTT 3.1.1: the broker closes the connection, as 3.1.1 has no refusal
+   code); a granted read arrives; listening on `#`, `$SYS/#` or a sibling prefix refused (SUBACK
+   128 and 135). A last will no entry allows refuses the login. The API server itself refuses a
+   malformed filter (`a/#/b`, the type's pattern), a filter that names a shared subscription, a
+   client id with a control character and an action other than `publish` or `subscribe`, accepts
+   well-formed filters (a server-side dry run), and refuses a `passwordHash` other than `sha256:` and 64 hex digits. Deny wins: a
+   login allowed `disc/#` but denied `disc/status` may publish `disc/light/lamp-1/config` and not
+   `disc/status` (MQTT 5 PUBACK 0 or 16, and 135); a subscription an allow entry covers is granted
+   and one it does not is refused; and a login allowed `#` but denied `disc/private/#` is granted
+   `disc/light/#` and refused `disc/private/x`, `#` and `disc/#` (each shares a topic with the
+   deny) and `$SYS/#` (`#` never matches a `$` topic).
+7. **Shared subscriptions**: `$share/<group>/` and `$oshare/<group>/` in front of a filter the login
+   may subscribe to are granted, in front of any other refused; a message arrives through one; and
+   once the login loses the right nothing more is delivered, on the same connection.
 4. **A rights change applies without a reconnect**: one open writer connection is refused on
-   `w2`, its object gains `w2`, and the same connection's next publish is accepted and delivered;
-   the reader then loses `w2` and stops receiving. Neither connection reconnects.
-3. **Rotation and removal close open connections**: a new password (and so a new fingerprint),
+   `w2`, its object gains an entry for `w2/#`, and the same connection's next publish is accepted
+   and delivered; the reader then loses `w2` and stops receiving. Neither connection reconnects.
+3. **Rotation and removal close open connections**: a new password (so a new `passwordHash`),
    and a deleted object, each close an open MQTT 3.1.1 and an MQTT 5 connection within the check
    interval plus 2 s, with no broker restart; the clients' retries with the old password are
-   refused. MQTT 5 clients get DISCONNECT 156 ("use another server", no server reference). MQTT
-   3.1.1 has no server DISCONNECT, so its close time is the client's retry minus mosquitto's 1 s
+   refused, and both deleted logins leave the table at once. The closed sessions' wills are still
+   published (BifroMQ 4.0.1 checks a will only at connect, as the README's Security section says).
+   An object a finalizer holds back counts as deleted at once. Two objects claiming one client id
+   are named in the broker's output, and so is the end of it. MQTT 5 clients get DISCONNECT 156
+   ("use another server", no server reference). MQTT 3.1.1 has no server DISCONNECT, so its close time is the client's retry minus mosquitto's 1 s
    reconnect delay (the MQTT 5 client's own DISCONNECT-to-retry gap shows that delay).
 6. **The API server goes away** (stopped, so the watch is cut, not hung): the table goes stale but
    keeps its logins, `/ready` stays 200, logins are still accepted, an open connection survives
    two check intervals, and the table is confirmed again once the API server is back.
+8. **A plugin that cannot start refuses every login**: a second broker runs with no
+   `MQTTLOGIN_NAMESPACE` and no namespace file. The broker still uses the plugin's auth provider (not
+   its development one, which accepts everyone), a made-up login is refused (CONNACK 128 and 3), and
+   `/ready`, the metrics and the broker's output say why.
 
 It also records, without judging: how long the broker takes to accept its first login after the
-plugin is ready (the broker's own warm-up, tens of seconds), and which wills the forced closes
-publish.
+plugin is ready (the broker's own warm-up, tens of seconds).
 
 ## Not covered
 

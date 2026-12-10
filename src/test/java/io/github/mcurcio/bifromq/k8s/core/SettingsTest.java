@@ -170,6 +170,15 @@ class SettingsTest {
     assertRefused("MQTTLOGIN_TENANT_ID", env("MQTTLOGIN_TENANT_ID", value), namespaceFile("ns"));
   }
 
+  @Test
+  void aBadStatusPortStillGivesThePortToReportItOn() {
+    for (String bad : new String[] {"", "0", "65536", "-1", "http"}) {
+      assertEquals(9180, Settings.statusPortOrDefault(env("MQTTLOGIN_STATUS_PORT", bad)), bad);
+    }
+    assertEquals(9200, Settings.statusPortOrDefault(env("MQTTLOGIN_STATUS_PORT", "9200")));
+    assertEquals(9180, Settings.statusPortOrDefault(env()));
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"", "0", "65536", "-1", "http", "91 80", "9180.0"})
   void statusPortRefused(String value) throws IOException {
