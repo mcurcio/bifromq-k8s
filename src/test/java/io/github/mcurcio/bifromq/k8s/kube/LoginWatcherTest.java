@@ -1,7 +1,9 @@
 package io.github.mcurcio.bifromq.k8s.kube;
 
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.with;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
@@ -15,13 +17,20 @@ import io.fabric8.kubernetes.client.server.mock.KubernetesMockServer;
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
 import io.github.mcurcio.bifromq.k8s.core.MutableClock;
 import io.github.mcurcio.bifromq.k8s.core.StartUp;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.event.SubstituteLoggingEvent;
+import org.slf4j.helpers.MessageFormatter;
+import org.slf4j.helpers.SubstituteLogger;
 
 /**
  * The watcher against fabric8's mock API server (expectations, in order). The group is not the
@@ -43,6 +52,7 @@ class LoginWatcherTest {
   private LoginTable table;
   private PluginMetrics metrics;
   private LoginWatcher watcher;
+  private final Queue<SubstituteLoggingEvent> logged = new ConcurrentLinkedQueue<>();
 
   @BeforeEach
   void setUp() {
@@ -63,8 +73,23 @@ class LoginWatcherTest {
   }
 
   private void start(LoginWatcher.Timing timing) {
-    watcher = new LoginWatcher(client, GROUP, NS, table, metrics, java.time.Clock.systemUTC(), timing);
+    watcher = new LoginWatcher(client, GROUP, NS, table, metrics, java.time.Clock.systemUTC(), timing,
+            new SubstituteLogger("test", logged, false));
     watcher.start();
+  }
+
+  /** Everything the watcher logged, stack traces included, one event per line. */
+  private String log() {
+    StringWriter out = new StringWriter();
+    PrintWriter lines = new PrintWriter(out);
+    for (SubstituteLoggingEvent event : logged) {
+      lines.println(
+          event.getLevel() + " " + MessageFormatter.basicArrayFormat(event.getMessage(), event.getArgumentArray()));
+      if (event.getThrowable() != null) {
+        event.getThrowable().printStackTrace(lines);
+      }
+    }
+    return out.toString();
   }
 
   private static GenericKubernetesResource object(String clientId, String resourceVersion) {
@@ -190,6 +215,36 @@ class LoginWatcherTest {
     await("a removed while its finalizer holds it", () -> table.lookup("a").isEmpty());
     assertTrue(table.lookup("b").isPresent());
     assertEquals(1.0, fullReads("success"), "by the watch event, not a later read");
+  }
+
+  @Test
+  void anObjectInvalidAtTheFirstReadIsLogged() throws Exception {
+    GenericKubernetesResourceList read = list("10", "a", "bad");
+    read.getItems().get(1).setAdditionalProperty("spec", with(login("bad"), "acl", "x"));
+    server.expect().get().withPath(LIST_PATH).andReturn(200, read).once();
+    server.expect().get().withPath(watchPath("10")).andUpgradeToWebSocket().open().waitFor(OPEN_MS).andEmit(
+        new WatchEvent(bookmark("11"), "BOOKMARK")).done().once();
+    start(FAST);
+
+    await("the warning", () -> log().contains("WARN MqttLogin mqtt/bad gives no rights: acl is not a list"));
+    assertFalse(log().contains("mqtt/a "), log());
+  }
+
+  @Test
+  void anUnreadableWatchEventIsNotQuotedInTheLog() throws Exception {
+    server.expect().get().withPath(LIST_PATH).andReturn(200, list("10", "a")).once();
+    // An event whose object is not an MqttLogin: fabric8 quotes it whole in its exception.
+    String hash = "sha256:" + "ab".repeat(32);
+    server.expect().get().withPath(watchPath("10")).andUpgradeToWebSocket().open().waitFor(100).andEmit(
+        "{\"type\":\"ADDED\",\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Status\",\"spec\":{\"passwordHash\":\""
+            + hash + "\"}}}").done().once();
+    server.expect().get().withPath(LIST_PATH).andReturn(500, "boom").always();
+    start(FAST);
+
+    await("the watch closed and the read after it failed", () -> fullReads("failure") >= 1.0 && log().contains("retrying"));
+    assertFalse(log().contains("abab"), log());
+    assertTrue(log().contains("WARN Watch of mqttlogins in mqtt closed: WatcherException"), log());
+    assertTrue(log().contains("KubernetesClientException (500)"), log());
   }
 
   @Test

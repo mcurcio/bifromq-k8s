@@ -159,7 +159,7 @@ public final class LoginValidator {
   private static <E extends Enum<E>> E constant(Class<E> type, String value, String where) {
     return AclEntry.parse(type, value)
         .orElseThrow(
-            () -> new InvalidSpec(where + " is '" + value + "', not one of " + values(type)));
+            () -> new InvalidSpec(where + " is not one of " + values(type)));
   }
 
   private static <E extends Enum<E>> Set<String> values(Class<E> type) {
@@ -212,7 +212,7 @@ public final class LoginValidator {
       Map<String, Object> object, Set<String> known, Set<String> required, String where) {
     for (String key : object.keySet()) {
       if (!known.contains(key)) {
-        throw new InvalidSpec(where + " has unknown field '" + key + "'");
+        throw new InvalidSpec(where + " has an unknown field");
       }
     }
     for (String key : required) {
@@ -226,12 +226,15 @@ public final class LoginValidator {
     Set<String> seen = new HashSet<>();
     for (String value : values) {
       if (!seen.add(value)) {
-        throw new InvalidSpec(where + " repeats '" + value + "'");
+        throw new InvalidSpec(where + " repeats a value");
       }
     }
   }
 
-  /** Control flow inside {@link #validate}: never escapes it. */
+  /**
+   * Control flow inside {@link #validate}: never escapes it. The reason is logged, so it names fields
+   * and rules, never a value or field name from the object: that may be a hash, or forge a log line.
+   */
   private static final class InvalidSpec extends RuntimeException {
     private static final long serialVersionUID = 1L;
 

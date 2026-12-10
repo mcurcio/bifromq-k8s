@@ -149,12 +149,31 @@ class LoginValidatorTest {
     valid(withAcl(login("a"), allow(filter, "subscribe")));
   }
 
+  /** Reasons are logged, so one never quotes a value: it may be a hash, or forge a log line. */
   @Test
-  void aReasonNeverHoldsTheHash() {
-    String hash = "sha256:" + "A".repeat(64);
-    Validation v = LoginValidator.validate(with(login("a"), "passwordHash", hash));
-    String reason = assertInstanceOf(Validation.Invalid.class, v).reason();
-    assertFalse(reason.contains("AAAA"), reason);
+  void aReasonNeverQuotesAValue() {
+    String value = "sha256:" + "ab".repeat(32) + "\nFAKE";
+    Map<String, Object> ok = allow("t", "publish");
+    List<Map<String, Object>> specs =
+        List.of(
+            with(login("a"), value, "x"),
+            with(login("a"), "clientId", value),
+            with(login("a"), "passwordHash", value),
+            with(login("a"), "acl", value),
+            with(login("a"), "acl", List.of(value)),
+            with(login("a"), "acl", List.of(Map.of(7, value))),
+            withAcl(login("a"), with(ok, value, "x")),
+            withAcl(login("a"), with(ok, "filter", value + "#")),
+            withAcl(login("a"), with(ok, "filter", "$share/g/" + value)),
+            withAcl(login("a"), with(ok, "actions", value)),
+            withAcl(login("a"), with(ok, "actions", List.of(value))),
+            withAcl(login("a"), with(ok, "actions", List.of(value, value))),
+            withAcl(login("a"), with(ok, "effect", value)));
+    for (Map<String, Object> spec : specs) {
+      String reason =
+          assertInstanceOf(Validation.Invalid.class, LoginValidator.validate(spec), spec.toString()).reason();
+      assertFalse(reason.contains("abab") || reason.contains("\n") || reason.contains("FAKE"), reason);
+    }
   }
 
   @Test

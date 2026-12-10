@@ -44,7 +44,7 @@ class ProblemLogTest {
     assertEquals(List.of("WARN MqttLogin mqtt/a gives no rights: acl is not a list"), logged());
     assertEquals(List.of(), logged(), "no change");
     table.upsert("mqtt/a", with(login("a"), "more", "x"));
-    assertEquals(List.of("WARN MqttLogin mqtt/a gives no rights: spec has unknown field 'more'"), logged());
+    assertEquals(List.of("WARN MqttLogin mqtt/a gives no rights: spec has an unknown field"), logged());
     table.upsert("mqtt/a", login("a"));
     assertEquals(List.of("INFO MqttLogin mqtt/a now gives its rights"), logged());
     assertEquals(List.of(), logged());

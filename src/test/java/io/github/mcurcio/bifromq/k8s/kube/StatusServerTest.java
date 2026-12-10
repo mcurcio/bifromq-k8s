@@ -85,6 +85,8 @@ class StatusServerTest {
           "mqtt_login_disconnect_check_errors_total 0.0",
           "mqtt_login_full_reads_total{result=\"failure\"} 0.0",
           "mqtt_login_auth_refusals_total{reason=\"not_ready\"} 0.0",
+          "mqtt_login_permission_refusals_total{action=\"publish\",reason=\"not_granted\"} 0.0",
+          "mqtt_login_permission_refusals_total{action=\"subscribe\",reason=\"not_granted\"} 0.0",
           "mqtt_login_permission_refusals_total{action=\"connect\",reason=\"error\"} 0.0",
           "mqtt_login_disconnects_total{reason=\"rotated\"} 0.0",
         }) {
