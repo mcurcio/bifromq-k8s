@@ -1,5 +1,6 @@
 package io.github.mcurcio.bifromq.k8s.core;
 
+import static io.github.mcurcio.bifromq.k8s.core.Specs.allow;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.passwordHash;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.stamp;
@@ -98,7 +99,7 @@ class LoginTableTest {
   @Test
   void invalidObjectGivesNoRightsAndIsCounted() {
     Map<String, Map<String, Object>> read = objects("a");
-    read.put("mqtt/bad", with(login("bad"), "owns", List.of("#")));
+    read.put("mqtt/bad", with(login("bad"), "acl", List.of(allow("a#", "publish"))));
     table.replaceAll(read, at(0));
     assertEquals(Optional.empty(), table.lookup("bad"));
     assertEquals(Set.of("mqtt/bad"), table.invalidObjects());
@@ -136,7 +137,7 @@ class LoginTableTest {
   @Test
   void invalidObjectDoesNotConflict() {
     Map<String, Map<String, Object>> read = objects("a");
-    read.put("mqtt/a-bad", with(login("a"), "owns", List.of("+")));
+    read.put("mqtt/a-bad", with(login("a"), "acl", List.of(allow("+a", "publish"))));
     table.replaceAll(read, at(0));
     assertTrue(table.lookup("a").isPresent());
     assertEquals(Set.of("mqtt/a-bad"), table.invalidObjects());

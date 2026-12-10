@@ -4,22 +4,13 @@ import java.util.List;
 
 /**
  * One valid MqttLogin object's spec, as the plugin uses it. Built only by {@link LoginValidator}, so
- * every field already satisfies the schema; the lists are immutable and never null (a missing rights
- * list is an empty one: no rights of that kind).
+ * every field already satisfies the schema; the ACL is immutable and never null (a missing {@code
+ * acl} is an empty one: no rights).
  */
-public record LoginRecord(
-    String clientId,
-    PasswordHash passwordHash,
-    List<String> owns,
-    List<String> reads,
-    List<CommandEntry> commands,
-    List<ContributeEntry> contributes) {
+public record LoginRecord(String clientId, PasswordHash passwordHash, List<AclEntry> acl) {
 
   public LoginRecord {
-    owns = List.copyOf(owns);
-    reads = List.copyOf(reads);
-    commands = List.copyOf(commands);
-    contributes = List.copyOf(contributes);
+    acl = List.copyOf(acl);
   }
 
   /** The stamp a session gets at login; it changes exactly when the password does. */

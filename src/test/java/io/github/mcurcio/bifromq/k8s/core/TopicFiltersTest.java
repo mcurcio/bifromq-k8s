@@ -1,0 +1,301 @@
+package io.github.mcurcio.bifromq.k8s.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+class TopicFiltersTest {
+
+  // ---- grammar -----------------------------------------------------------------------------
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "#", "+", "a", "a/b", "a/+", "a/#", "+/#", "+/+", "a/+/b/#", "/", "//", "/a", "a/", "a//b",
+        "/#", "+/", "$SYS/#", "$share/g/a", "a$/b$", "a b/c", "😀/+", "x"
+      })
+  void wellFormedFilters(String filter) {
+    assertTrue(TopicFilters.isFilter(filter), filter);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "a+", "+a", "a#", "#a", "#/a", "a/#/b", "a/#/", "a/b#", "a/+b", "++", "##", "a\0b"})
+  void malformedFilters(String filter) {
+    assertFalse(TopicFilters.isFilter(filter), filter);
+  }
+
+  @Test
+  void nullIsNeitherFilterNorTopic() {
+    assertFalse(TopicFilters.isFilter(null));
+    assertFalse(TopicFilters.isTopic(null));
+  }
+
+  @Test
+  void topicNames() {
+    for (String ok : List.of("a", "/", "a/b", "/a", "a/", "a//b", "$SYS/x", "a b", "😀")) {
+      assertTrue(TopicFilters.isTopic(ok), ok);
+    }
+    for (String bad : List.of("", "+", "#", "a/+", "a/#", "a+", "a\0")) {
+      assertFalse(TopicFilters.isTopic(bad), bad);
+    }
+  }
+
+  // ---- matches -----------------------------------------------------------------------------
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "a       | a",
+        "a/b     | a/b",
+        "+       | a",
+        "+/b     | a/b",
+        "a/+     | a/b",
+        "#       | a",
+        "#       | a/b/c",
+        "#       | /",
+        "a/#     | a",
+        "a/#     | a/b",
+        "a/#     | a/b/c",
+        "+/#     | a",
+        "+/+     | /",
+        "/+      | /a",
+        "/#      | /a/b",
+        "a//b    | a//b",
+        "a/+/b   | a//b",
+        "$SYS/#  | $SYS",
+        "$SYS/#  | $SYS/broker",
+        "$SYS/+  | $SYS/x",
+        "a/$x    | a/$x",
+        "a/+     | a/$x",
+        "a/#     | a/$x/y",
+      })
+  void matching(String filter, String topic) {
+    assertTrue(TopicFilters.matches(filter, topic), filter + " ~ " + topic);
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "a       | b",
+        "a       | a/b",
+        "a/b     | a",
+        "a       | A",
+        "+       | a/b",
+        "+       | /",
+        "a/+     | a",
+        "a/+     | a/b/c",
+        "a/#     | ab",
+        "a/#     | b/a",
+        "a/b/#   | a",
+        "a//b    | a/b",
+        "/+      | a",
+        "#       | $SYS",
+        "#       | $SYS/x",
+        "+       | $x",
+        "+/#     | $SYS/x",
+        "+/x     | $a/x",
+        "$SYS/#  | SYS/x",
+      })
+  void notMatching(String filter, String topic) {
+    assertFalse(TopicFilters.matches(filter, topic), filter + " !~ " + topic);
+  }
+
+  @Test
+  void longTopicsAtTheEdge() {
+    String level = "x".repeat(255);
+    assertTrue(TopicFilters.matches("+", level));
+    assertTrue(TopicFilters.matches(level, level));
+    assertFalse(TopicFilters.matches(level, level + "x"));
+    String deep = String.join("/", Collections.nCopies(200, "a"));
+    assertTrue(TopicFilters.matches("#", deep));
+    assertTrue(TopicFilters.matches(deep, deep));
+    assertTrue(TopicFilters.matches(deep + "/#", deep));
+    assertFalse(TopicFilters.matches(deep + "/+", deep));
+  }
+
+  // ---- covers ------------------------------------------------------------------------------
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "#       | #",
+        "#       | a",
+        "#       | a/#",
+        "#       | +/#",
+        "#       | /",
+        "a/#     | a",
+        "a/#     | a/#",
+        "a/#     | a/b/#",
+        "a/#     | a/+",
+        "a/#     | a/+/#",
+        "a/+     | a/b",
+        "a/+     | a/+",
+        "+/+     | a/+",
+        "+/+     | +/b",
+        "+       | +",
+        "a       | a",
+        "+/#     | a/b/c",
+        "+/#     | +",
+        "+/#     | #",
+        "$SYS/#  | $SYS/+",
+        "$SYS/#  | $SYS",
+        "a/+/#   | a/$x/#",
+      })
+  void covering(String outer, String inner) {
+    assertTrue(TopicFilters.covers(outer, inner), outer + " covers " + inner);
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "a       | #",
+        "a       | +",
+        "a/+     | a/#",
+        "a/+     | a",
+        "a/+     | a/+/b",
+        "a/b     | a/+",
+        "a       | a/#",
+        "a/#     | #",
+        "a/#     | +",
+        "a/#     | b/#",
+        "+       | #",
+        "+       | +/+",
+        "+/+     | +",
+        "a/b/#   | a/#",
+        "a/b/#   | a",
+        "#       | $SYS/#",
+        "#       | $SYS",
+        "+/#     | $SYS/x",
+        "+/b     | $SYS/b",
+        "+       | $x",
+        "$SYS/+  | $SYS/#",
+        "a//b    | a/b",
+      })
+  void notCovering(String outer, String inner) {
+    assertFalse(TopicFilters.covers(outer, inner), outer + " does not cover " + inner);
+  }
+
+  // ---- intersects --------------------------------------------------------------------------
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "#       | a",
+        "#       | #",
+        "a/#     | a",
+        "a       | a/#",
+        "a/+     | +/b",
+        "+       | a",
+        "+/#     | a/b",
+        "a/b/#   | a/+/c",
+        "+       | x/#",
+        "$SYS/#  | $SYS/+",
+        "$SYS/+  | $SYS/x",
+        "/#      | +",
+        "a//#    | a/+/b",
+      })
+  void intersecting(String a, String b) {
+    assertTrue(TopicFilters.intersects(a, b), a + " meets " + b);
+    assertTrue(TopicFilters.intersects(b, a), b + " meets " + a + " (symmetric)");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "a       | b",
+        "a/+     | a",
+        "a/+     | a/b/c",
+        "a/#     | b/#",
+        "a/b     | a/c",
+        "+       | a/b",
+        "+/+     | x",
+        "#       | $SYS/#",
+        "+       | $x",
+        "+/#     | $SYS",
+        "$a/#    | $b/#",
+        "a/b/#   | a/c/#",
+      })
+  void disjoint(String a, String b) {
+    assertFalse(TopicFilters.intersects(a, b), a + " misses " + b);
+    assertFalse(TopicFilters.intersects(b, a), b + " misses " + a + " (symmetric)");
+  }
+
+  // ---- covers and intersects agree with matches, exhaustively ------------------------------
+
+  /** Filter levels: a literal, a '$' literal, an empty level and '+'; a final '#' is added below. */
+  private static final List<String> FILTER_LEVELS = List.of("a", "$x", "", "+");
+
+  /** Topic levels: the same literals and one ("z") no filter names, so '+' can be told from them. */
+  private static final List<String> TOPIC_LEVELS = List.of("a", "$x", "", "z");
+
+  private static List<String> joined(List<String> alphabet, int maxLevels) {
+    List<String> out = new ArrayList<>();
+    List<String> layer = List.of("");
+    for (int n = 1; n <= maxLevels; n++) {
+      List<String> next = new ArrayList<>();
+      for (String prefix : layer) {
+        for (String level : alphabet) {
+          next.add(n == 1 ? level : prefix + "/" + level);
+        }
+      }
+      // A single empty level is the empty string: neither a filter nor a topic.
+      next.stream().filter(x -> !x.isEmpty()).forEach(out::add);
+      layer = next;
+    }
+    return out;
+  }
+
+  private static List<String> filters() {
+    List<String> plain = joined(FILTER_LEVELS, 3);
+    List<String> out = new ArrayList<>(plain);
+    out.add("#");
+    for (String f : plain) {
+      out.add(f + "/#");
+    }
+    return out;
+  }
+
+  @Test
+  void coversAndIntersectsAgreeWithMatchesOverEveryTopic() {
+    List<String> filters = filters();
+    // One level deeper than the longest filter, so every '#' and every length difference shows.
+    List<String> topics = joined(TOPIC_LEVELS, 5);
+    for (String f : filters) {
+      assertTrue(TopicFilters.isFilter(f), f);
+    }
+    boolean[][] matched = new boolean[filters.size()][topics.size()];
+    for (int i = 0; i < filters.size(); i++) {
+      for (int t = 0; t < topics.size(); t++) {
+        matched[i][t] = TopicFilters.matches(filters.get(i), topics.get(t));
+      }
+    }
+    for (int i = 0; i < filters.size(); i++) {
+      for (int j = 0; j < filters.size(); j++) {
+        boolean subset = true;
+        boolean shared = false;
+        for (int t = 0; t < topics.size(); t++) {
+          subset &= !matched[j][t] || matched[i][t];
+          shared |= matched[i][t] && matched[j][t];
+        }
+        String a = filters.get(i);
+        String b = filters.get(j);
+        assertEquals(subset, TopicFilters.covers(a, b), a + " covers " + b);
+        assertEquals(shared, TopicFilters.intersects(a, b), a + " meets " + b);
+      }
+    }
+  }
+}

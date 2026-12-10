@@ -52,23 +52,27 @@ public final class Specs {
     return copy;
   }
 
-  public static Map<String, Object> command(String tree, String... topics) {
+  /** An {@code acl[]} entry. */
+  public static Map<String, Object> entry(String effect, String filter, String... actions) {
     Map<String, Object> entry = new LinkedHashMap<>();
-    entry.put("tree", tree);
-    entry.put("topics", List.of(topics));
+    entry.put("filter", filter);
+    entry.put("actions", List.of(actions));
+    entry.put("effect", effect);
     return entry;
   }
 
-  public static Map<String, Object> contribute(String tree, String statusTopic) {
-    Map<String, Object> entry = new LinkedHashMap<>();
-    entry.put("tree", tree);
-    entry.put("statusTopic", statusTopic);
-    return entry;
+  public static Map<String, Object> allow(String filter, String... actions) {
+    return entry("allow", filter, actions);
   }
 
-  /** A contributes entry with {@code anyNode: true}. */
-  public static Map<String, Object> contributeAnyNode(String tree, String statusTopic) {
-    return with(contribute(tree, statusTopic), "anyNode", true);
+  public static Map<String, Object> deny(String filter, String... actions) {
+    return entry("deny", filter, actions);
+  }
+
+  /** {@code spec} with these {@code acl} entries. */
+  @SafeVarargs
+  public static Map<String, Object> withAcl(Map<String, Object> spec, Map<String, Object>... entries) {
+    return with(spec, "acl", List.of(entries));
   }
 
   public static LoginRecord record(Map<String, Object> spec) {

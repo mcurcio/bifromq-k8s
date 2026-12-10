@@ -53,18 +53,20 @@ status is 0 only when every check passes.
 5. **The JVM options reach the JVM**: each option is on PID 1's command line, and the broker logs
    `client_redirect_check_interval_seconds=5` and `ByPassPermCheckError=false` as in effect.
 2. **Logins and rights**: right password accepted (3.1.1 and 5); wrong password refused (CONNACK
-   4 and 134); a client id other than the user name refused (5); a publish outside the login's
-   trees refused (MQTT 5: PUBACK 135; MQTT 3.1.1: the broker closes the connection, as 3.1.1 has
-   no refusal code); a granted read arrives; listening on `#`, `$SYS/#` or a sibling prefix
-   refused (SUBACK 128 and 135). The API server itself refuses an object whose command topic lies
-   outside its tree (the type's CEL rule) and accepts one inside it (a server-side dry run), and
-   refuses a `passwordHash` other than `sha256:` and 64 hex digits. In a shared tree, a contributor
-   may send under its own node (`disc/<component>/<client id>/...`) but not under another's or to
-   the status topic, and an `anyNode` contributor may send under any node but not to the status
-   topic (MQTT 5 PUBACK 0 or 16, and 135).
+   4 and 134); a client id other than the user name refused (5); a publish no entry allows refused
+   (MQTT 5: PUBACK 135; MQTT 3.1.1: the broker closes the connection, as 3.1.1 has no refusal
+   code); a granted read arrives; listening on `#`, `$SYS/#` or a sibling prefix refused (SUBACK
+   128 and 135). The API server itself refuses a malformed filter (`a/#/b`, the type's pattern)
+   and an action other than `publish` or `subscribe`, accepts well-formed filters (a server-side
+   dry run), and refuses a `passwordHash` other than `sha256:` and 64 hex digits. Deny wins: a
+   login allowed `disc/#` but denied `disc/status` may publish `disc/light/lamp-1/config` and not
+   `disc/status` (MQTT 5 PUBACK 0 or 16, and 135); a subscription an allow entry covers is granted
+   and one it does not is refused; and a login allowed `#` but denied `disc/private/#` is granted
+   `disc/light/#` and refused `disc/private/x`, `#` and `disc/#` (each shares a topic with the
+   deny) and `$SYS/#` (`#` never matches a `$` topic).
 4. **A rights change applies without a reconnect**: one open writer connection is refused on
-   `w2`, its object gains `w2`, and the same connection's next publish is accepted and delivered;
-   the reader then loses `w2` and stops receiving. Neither connection reconnects.
+   `w2`, its object gains an entry for `w2/#`, and the same connection's next publish is accepted
+   and delivered; the reader then loses `w2` and stops receiving. Neither connection reconnects.
 3. **Rotation and removal close open connections**: a new password (so a new `passwordHash`),
    and a deleted object, each close an open MQTT 3.1.1 and an MQTT 5 connection within the check
    interval plus 2 s, with no broker restart; the clients' retries with the old password are

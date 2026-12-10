@@ -1,7 +1,8 @@
 # bifromq-k8s
 
 A BifroMQ plugin that keeps MQTT logins and topic rights in Kubernetes: one MqttLogin object per
-login (client id, password hash, rights stated as topic trees), watched by the broker. Rotating
+login (client id, password hash, and an access list of topic filters to allow or deny), watched
+by the broker. Rotating
 or deleting a login ends that login's open sessions without a restart.
 
 It is a [pf4j](https://pf4j.org/) plugin for [Apache BifroMQ](https://bifromq.apache.org/) 4.x
@@ -9,7 +10,7 @@ with two extensions over one in-memory table of logins:
 
 - **`MqttLoginAuthProvider`** (the broker's auth provider) accepts a login whose client id equals
   its username and whose password matches the object's `passwordHash`, and grants each publish and
-  subscribe by the login's trees. It never calls the Kubernetes API on a connection's path, and
+  subscribe by the login's access list (`acl`). It never calls the Kubernetes API on a connection's path, and
   fails closed: an error refuses or denies, never grants.
 - **`MqttLoginClientBalancer`** (the broker's client balancer) tells the broker to close an open
   connection whose login was deleted or whose password hash changed (a new password), so a
@@ -78,16 +79,25 @@ when it is.
 ## Upgrading from 1.x
 
 2.0.0 changes the MqttLogin type in place (still `v1`) and the API server does not convert old
-objects. Install the new type definition, then rewrite each object:
+objects. An object not yet rewritten lacks `passwordHash`, so the plugin gives it no rights and
+logs nobody in with it. Install the new type definition, then rewrite each object:
 
 - Replace `passwordSha256: <hex>` with `passwordHash: sha256:<hex>` (the same hex digits). The
   session stamp now comes from this field, so the change ends each login's open sessions once;
   clients reconnect with the same password.
 - Delete `fingerprint`: the plugin derives each session's stamp from the password hash.
-- Add `anyNode: true` to each `contributes` entry to keep the 1.x right to send anywhere in the
-  tree. Without it, an entry lets the login send only under its own node
-  (`<tree>/<component>/<clientId>/...`).
-- A client id may no longer hold `/`: give such a login a new client id.
+- Replace `owns`, `reads`, `commands` and `contributes` with `acl` entries. Each 1.x right maps
+  to entries that grant exactly the same topics:
+
+  | 1.x | 2.0 `acl` entries |
+  |---|---|
+  | `owns: [T]` | `{filter: T/#, actions: [publish, subscribe], effect: allow}` |
+  | `reads: [T]` | `{filter: T/#, actions: [subscribe], effect: allow}` |
+  | `commands: [{tree: T, topics: [F, ...]}]` | `{filter: F, actions: [publish], effect: allow}` for each `F` |
+  | `contributes: [{tree: T, statusTopic: S}]` | `{filter: T/#, actions: [publish], effect: allow}`, `{filter: S, actions: [publish], effect: deny}` and `{filter: S, actions: [subscribe], effect: allow}` |
+
+  (`T/#` matches `T` itself too.) A 1.x tree held no wildcard and no `$`, so these entries grant
+  no `$` topic, as 1.x granted none.
 - The mass-removal hold is gone (and with it the `mqtt_login_held_removals` metric): a deleted
   object takes effect at once.
 
@@ -114,29 +124,79 @@ namespaced, kind `MqttLogin` (`kubectl get mqttlogins` shows each login's client
 
 | Field | Required | Meaning |
 |---|---|---|
-| `spec.clientId` | yes | The login's client id and username (1-128 characters, no `+`, `#` or `/`, so it is one topic level). The object's name is only a key. |
+| `spec.clientId` | yes | The login's client id and username (1-128 characters, no `+` or `#`). The object's name is only a key. |
 | `spec.passwordHash` | yes | The password's hash, `<algorithm>:<lowercase hex>`. Accepted today: `sha256:` and the 64-digit SHA-256 of the password (UTF-8). A new hash ends the login's open sessions. |
-| `spec.owns` | no | Trees (at most 64) the login may send and listen to anywhere inside. |
-| `spec.reads` | no | Trees (at most 64) the login may listen to anywhere inside. |
-| `spec.commands` | no | Per tree (at most 64), the command topics (1-64 MQTT filters, each inside its tree) the login may send to. |
-| `spec.contributes` | no | Shared trees (at most 16) the login contributes to: each entry's `tree`, its `statusTopic` (which the login may listen to, never send to), and `anyNode` (default `false`). The login may send only under its own node, `<tree>/<component>/<clientId>` and below; with `anyNode: true`, anywhere inside the tree. |
+| `spec.acl` | no | The login's access entries (0-64), in any order. Missing or empty: no rights. |
+| `spec.acl[].filter` | yes | An MQTT topic filter (1-256 characters): `+` only as a whole level, `#` only as the whole last level, no NUL. |
+| `spec.acl[].actions` | yes | `publish`, `subscribe` or both (at least one, no repeats). |
+| `spec.acl[].effect` | yes | `allow` or `deny`. |
 
-A **tree** is a topic prefix without wildcards or `$` (at most 256 characters); a topic or filter
-is inside a tree when it is the tree or continues it after a `/`.
+### What a login may do
 
-A **contributed tree** follows the [Home Assistant MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
-layout, `<prefix>/<component>/<node_id>/<object_id>/config`, with the login's client id as the
-node id. A device publishing its own entries (`homeassistant/sensor/sensor-1/temperature/config`)
-needs no more. A client id is a single topic level, so one login's node never contains another's
-and one contributor cannot overwrite another's retained entries. A bridge whose
-devices each publish under their own node id (a Zigbee or Z-Wave bridge, for example) sets
-`anyNode: true` on its entry. An entry without a node id
-(`<prefix>/<component>/<object_id>/config`) is allowed only when its object id is the client id;
-otherwise it needs `anyNode`. A missing rights list gives no
-rights of that kind, and nothing starting with `$` (`$share`, `$SYS`) is ever granted. The API
-server enforces the type's rules (including "every command topic lies inside its tree" and "the
-status topic lies inside its tree"); the plugin applies them again and gives an object that
-breaks one, or one that claims a client id another object claims, no rights at all.
+**Deny wins**, and the order of the entries does not matter:
+
+- **Publish** to a topic: some `allow` entry naming `publish` has a filter that matches the
+  topic, and no `deny` entry naming `publish` has a filter that matches it.
+- **Subscribe** to a filter: the filter is covered by (a subset of) the filter of one `allow`
+  entry naming `subscribe`, and no `deny` entry naming `subscribe` has a filter that shares any
+  topic with it. So with `allow #` and `deny home/private/#`, `home/public/#` is granted, while
+  `home/#` and `#` are refused (they would receive from `home/private`). One subscription is
+  never pieced together from several entries: `allow a/x` and `allow a/y` do not grant `a/+`.
+- Matching is MQTT's: `+` matches exactly one level (an empty one too), and a final `#` matches
+  any number of levels, including none (`a/#` matches `a`).
+- The standard rule for `$` topics: a filter whose first level is `+` or `#` never matches a
+  topic whose first level starts with `$` (such as `$SYS/...`). So `allow #` grants no `$`
+  topic and `deny #` denies none; an entry for one names its first level (`$SYS/#`).
+
+Nothing else is special: the plugin knows no topic layout, and grants nothing an entry does not
+state. Unsubscribing is always allowed.
+
+The API server enforces the type's rules (patterns, bounds and values; there are no CEL rules);
+the plugin applies them again and gives an object that breaks one, or one that claims a client
+id another object claims, no rights at all.
+
+### Example: a bridge that publishes into a shared discovery tree
+
+A bridge (`bridge-1`) relays devices into MQTT. It publishes each device's discovery entry into a
+discovery tree that several publishers share (`example/discovery/<component>/<device>/config`),
+publishes device state under its own topics, takes commands for its devices, and listens to the
+discovery tree's status topic, which only the consumer of the tree may publish:
+
+```yaml
+apiVersion: mqtt.mcurcio.github.io/v1
+kind: MqttLogin
+metadata:
+  name: bridge-1
+spec:
+  clientId: bridge-1
+  passwordHash: sha256:<64 hex digits>
+  acl:
+    # Discovery entries for any device, anywhere in the shared tree ...
+    - filter: example/discovery/#
+      actions: [publish]
+      effect: allow
+    # ... but never the tree's status topic, which the consumer publishes.
+    - filter: example/discovery/status
+      actions: [publish]
+      effect: deny
+    - filter: example/discovery/status
+      actions: [subscribe]
+      effect: allow
+    # Its own state, and the commands sent to its devices.
+    - filter: example/bridge-1/#
+      actions: [publish]
+      effect: allow
+    - filter: example/bridge-1/+/set
+      actions: [subscribe]
+      effect: allow
+```
+
+It may publish `example/discovery/light/lamp-1/config` and `example/bridge-1/lamp-1/state`, and
+subscribe to `example/discovery/status` and `example/bridge-1/+/set`. It may not publish
+`example/discovery/status` (the deny wins over `example/discovery/#`), nor subscribe to
+`example/discovery/#` (no allow entry for subscribe covers it). To keep the bridge to some
+components only, list `example/discovery/light/#` and `example/discovery/switch/#` instead of
+`example/discovery/#`.
 
 ## Installing under another group
 
@@ -248,8 +308,9 @@ The code is split so the decisions are plain Java with no Kubernetes or broker t
 
 - `core` (`io.github.mcurcio.bifromq.k8s.core`): `Settings`, `LoginValidator` (the
   type's rules, applied again), `PasswordHash` (the `passwordHash` form, the password check and the
-  session stamp), `LoginTable` (the table and its staleness) and `TreeRule` (what a login may send
-  and listen to).
+  session stamp), `LoginTable` (the table and its staleness), `TopicFilters` (MQTT matching, one
+  filter covering another, two filters sharing a topic) and `AclRule` (what a login may publish
+  and subscribe to).
 - `kube`: `LoginWatcher` (list and watch), `StatusServer` and `PluginMetrics`.
 - The extensions (`MqttLoginAuthProvider`, `MqttLoginClientBalancer`) only read the table.
 

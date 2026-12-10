@@ -4,8 +4,8 @@
 #
 #   passwordHash: sha256: followed by the output of printf %s 'change-me' | sha256sum
 #
-# Rights are topic trees. A tree is a topic prefix without wildcards; "inside a tree" means the
-# tree itself or anything under it after a '/'.
+# Rights are an access list of MQTT topic filters. Deny wins: a deny entry overrides every allow
+# entry it overlaps, whatever the order. See the README's "The MqttLogin type".
 apiVersion: mqtt.mcurcio.github.io/v1
 kind: MqttLogin
 metadata:
@@ -14,21 +14,19 @@ metadata:
 spec:
   clientId: sensor-1
   passwordHash: sha256:e2186dbdb1bb4193608605e84f33208765b5693b55edd4f730a719a100eeea6f
-  # Send and listen anywhere inside these trees.
-  owns:
-    - example/sensors/sensor-1
-  # Listen anywhere inside these trees.
-  reads:
-    - example/config
-  # Send only to these topics (MQTT filters: '+' levels and a final '#'), each inside its tree.
-  commands:
-    - tree: example/lights
-      topics:
-        - example/lights/+/set
-  # Listen on a shared tree's status topic, and send under this login's own node in it:
-  # example/discovery/<component>/sensor-1/... (the Home Assistant discovery layout). A bridge
-  # whose devices each publish under their own node id sets anyNode: true to send anywhere in
-  # the tree; the status topic stays read-only either way.
-  contributes:
-    - tree: example/discovery
-      statusTopic: example/discovery/status
+  acl:
+    # Publish and subscribe anywhere under its own topics.
+    - filter: example/sensors/sensor-1/#
+      actions: [publish, subscribe]
+      effect: allow
+    # Listen to shared settings, except one branch.
+    - filter: example/config/#
+      actions: [subscribe]
+      effect: allow
+    - filter: example/config/secrets/#
+      actions: [subscribe]
+      effect: deny
+    # Send commands to any light.
+    - filter: example/lights/+/set
+      actions: [publish]
+      effect: allow

@@ -78,13 +78,25 @@ sha256() {
 # Every login's password is pw-<client id>-<generation>; a rotation bumps the generation.
 password() { printf 'pw-%s-%s' "$1" "${2:-1}"; }
 
-# login_json <client id> <generation> <owns JSON list> <reads JSON list> [<contributes JSON list>]:
-# one MqttLogin object. A new generation is a new password, so a new passwordHash.
+# acl <effect>:<action>[,<action>]:<filter> ...: an acl JSON list, one entry per argument
+# (acl allow:publish,subscribe:a/# deny:publish:a/b).
+acl() {
+  local entry effect actions filter list='' sep=''
+  for entry in "$@"; do
+    IFS=: read -r effect actions filter <<<"$entry"
+    list+="$sep{\"filter\":\"$filter\",\"actions\":[\"${actions//,/\",\"}\"],\"effect\":\"$effect\"}"
+    sep=,
+  done
+  printf '[%s]' "$list"
+}
+
+# login_json <client id> <generation> <acl JSON list>: one MqttLogin object. A new generation is a
+# new password, so a new passwordHash.
 login_json() {
   printf '{"apiVersion":"%s/v1","kind":"MqttLogin",' "$group"
   printf '"metadata":{"name":"%s","namespace":"%s"},' "$1" "$namespace"
-  printf '"spec":{"clientId":"%s","passwordHash":"sha256:%s","owns":%s,"reads":%s,"contributes":%s}}' \
-    "$1" "$(sha256 "$(password "$1" "$2")")" "$3" "$4" "${5:-[]}"
+  printf '"spec":{"clientId":"%s","passwordHash":"sha256:%s","acl":%s}}' \
+    "$1" "$(sha256 "$(password "$1" "$2")")" "$3"
 }
 create_login() { login_json "$@" | kc create -f - >/dev/null; }
 replace_login() { login_json "$@" | kc replace -f - >/dev/null; }
@@ -253,14 +265,15 @@ kc -n "$namespace" create token bifromq --duration=2h >"$work/sa/token"
 docker exec "$k3s" cat /var/lib/rancher/k3s/server/tls/server-ca.crt >"$work/sa/ca.crt"
 printf %s "$namespace" >"$work/sa/namespace"
 
-create_login canary 1 '["canary"]' '[]'
-create_login reader 1 '[]' '["w1","w2"]'
-create_login writer 1 '["w1"]' '[]'
-for id in rot3 rot5 del3 del5; do create_login "$id" 1 "[\"$id\"]" '[]'; done
-create_login monitor 1 '[]' '["rot3","rot5","del3","del5"]'
-# Two contributors to one shared tree: node-a only under its own node, bridge under any node.
-create_login node-a 1 '[]' '[]' '[{"tree":"disc","statusTopic":"disc/status"}]'
-create_login bridge 1 '[]' '[]' '[{"tree":"disc","statusTopic":"disc/status","anyNode":true}]'
+create_login canary 1 "$(acl allow:publish,subscribe:canary/#)"
+create_login reader 1 "$(acl allow:subscribe:w1/# allow:subscribe:w2/#)"
+create_login writer 1 "$(acl allow:publish,subscribe:w1/#)"
+for id in rot3 rot5 del3 del5; do create_login "$id" 1 "$(acl "allow:publish,subscribe:$id/#")"; done
+create_login monitor 1 "$(acl allow:subscribe:rot3/# allow:subscribe:rot5/# allow:subscribe:del3/# allow:subscribe:del5/#)"
+# A bridge publishing into a shared discovery tree, kept off its status topic by a deny entry.
+create_login bridge 1 "$(acl allow:publish:disc/# deny:publish:disc/status allow:subscribe:disc/status)"
+# A listener allowed everything but one branch, which a deny entry takes out.
+create_login watcher 1 "$(acl allow:subscribe:# deny:subscribe:disc/private/#)"
 log "logins: $(kc -n "$namespace" get mqttlogins -o name | tr '\n' ' ')"
 
 docker run -d --name "$tools" --network "$net" --entrypoint sleep "$mqtt_image" infinity >/dev/null
@@ -336,11 +349,11 @@ check "client id other than the user name: refused, not authorized (5)" has "$ou
 
 out=$(pub -V 5 -q 1 -i canary -u canary -P "$(password canary)" -t w1/x -m hi) || true
 evidence <<<"$out"
-check "MQTT 5, publish outside the login's trees: refused, not authorized (PUBACK 135)" \
+check "MQTT 5, publish no entry allows: refused, not authorized (PUBACK 135)" \
   has "$out" 'received PUBACK \(Mid: 1, RC:135\)'
 out=$(pub -V mqttv311 -q 1 -i canary -u canary -P "$(password canary)" -t w1/x -m hi) || true
 evidence <<<"$out"
-check "MQTT 3.1.1, publish outside the login's trees: the broker closes the connection" \
+check "MQTT 3.1.1, publish no entry allows: the broker closes the connection" \
   has "$out" 'connection was lost'
 
 sub reader-w1 reader 3 'w1/#' -- -C 1 -W 15
@@ -348,7 +361,7 @@ wait_until 10 subscribed reader-w1
 out=$(pub -V mqttv311 -q 1 -i writer -u writer -P "$(password writer)" -t w1/a -m granted-read) || true
 wait_until 10 stopped livetest-sub-reader-w1 || true
 sub_logs reader-w1 | evidence
-check "a granted read arrives (writer owns w1, reader reads w1)" \
+check "a granted read arrives (writer may publish to w1/#, reader subscribe to it)" \
   has "$(sub_logs reader-w1)" 'w1/a granted-read'
 
 for version in 3 5; do
@@ -361,22 +374,22 @@ for version in 3 5; do
     has "$out" '^Subscribed \(mid: 1\): (128|135), (128|135), (128|135)$'
 done
 
-# The type's own rules hold at the API server: a command topic outside its tree is refused there,
-# before the plugin ever sees the object.
-outside=$(login_json outside 1 '["outside"]' '[]' |
-  python3 -c 'import json, sys; o = json.load(sys.stdin); o["spec"]["commands"] = [{"tree": "outside", "topics": ["elsewhere/set"]}]; print(json.dumps(o))')
-out=$(kc create -f - <<<"$outside" 2>&1) || true
+# The type's own rules hold at the API server: a malformed filter or an unknown action is refused
+# there, before the plugin ever sees the object.
+out=$(login_json badfilter 1 "$(acl 'allow:subscribe:a/#/b')" | kc create -f - 2>&1) || true
 evidence <<<"$out"
-check "the API server refuses a command topic outside its tree (the CEL rule is live)" \
-  has "$out" 'every command topic lies inside its tree'
+check "the API server refuses a malformed filter (a/#/b)" has "$out" 'spec\.acl\[0\]\.filter'
 check "the refused object was not stored" \
-  bash -c "! docker exec $k3s kubectl -n $namespace get mqttlogin outside >/dev/null 2>&1"
-inside=$(login_json inside 1 '["inside"]' '[]' |
-  python3 -c 'import json, sys; o = json.load(sys.stdin); o["spec"]["commands"] = [{"tree": "inside", "topics": ["inside/+/set"]}]; print(json.dumps(o))')
-# A server-side dry run: validated in full, never stored, so the table and its counts stay as they are.
-out=$(kc create --dry-run=server -f - <<<"$inside" 2>&1) || true
+  bash -c "! docker exec $k3s kubectl -n $namespace get mqttlogin badfilter >/dev/null 2>&1"
+out=$(login_json badaction 1 "$(acl allow:read:a)" | kc create --dry-run=server -f - 2>&1) || true
 evidence <<<"$out"
-check "the API server accepts a command topic inside its tree" has "$out" 'created \(server dry run\)'
+check "the API server refuses an action other than publish or subscribe" has "$out" 'spec\.acl\[0\]\.actions\[0\]'
+# A server-side dry run: validated in full, never stored, so the table and its counts stay as they are.
+# shellcheck disable=SC2016 # '$SYS/#' is a topic, not an expansion.
+out=$(login_json goodfilter 1 "$(acl 'allow:publish:+/x/#' 'deny:subscribe:$SYS/#')" |
+  kc create --dry-run=server -f - 2>&1) || true
+evidence <<<"$out"
+check "the API server accepts well-formed filters" has "$out" 'created \(server dry run\)'
 
 out=$(example mqttlogin.yaml | kc create --dry-run=server -f - 2>&1) || true
 evidence <<<"$out"
@@ -389,26 +402,34 @@ out=$(kc create --dry-run=server -f - <<<"$other_hash" 2>&1) || true
 evidence <<<"$out"
 check "the API server refuses a passwordHash other than sha256:<64 hex>" has "$out" 'spec.passwordHash'
 
-# Contributing to a shared tree: each login sends only under its own node, unless anyNode.
-contribute() { pub -V 5 -q 1 -i "$1" -u "$1" -P "$(password "$1")" -t "$2" -m "$3"; }
+# Deny wins. The bridge publishes anywhere in disc/ but its status topic.
+publish5() { pub -V 5 -q 1 -i "$1" -u "$1" -P "$(password "$1")" -t "$2" -m "$3"; }
 # Accepted: 0, or 16 (accepted, no matching subscribers: nobody listens on disc here).
 accepted='received PUBACK \(Mid: 1, RC:(0|16)\)'
 refused='received PUBACK \(Mid: 1, RC:135\)'
-out=$(contribute node-a disc/light/node-a/config own) || true
+out=$(publish5 bridge disc/light/lamp-1/config entry) || true
 evidence <<<"$out"
-check "a contributor may send under its own node (disc/light/node-a/config)" has "$out" "$accepted"
-out=$(contribute node-a disc/light/bridge/config other) || true
+check "an allow entry grants a publish (disc/light/lamp-1/config under disc/#)" has "$out" "$accepted"
+out=$(publish5 bridge disc/status online) || true
 evidence <<<"$out"
-check "a contributor may not send under another node (disc/light/bridge/config: PUBACK 135)" has "$out" "$refused"
-out=$(contribute node-a disc/status online) || true
+check "a deny entry wins over an allow entry (disc/status: PUBACK 135)" has "$out" "$refused"
+# subscribe5 <id> <filter...>: one subscription request; prints the SUBACK line.
+subscribe5() {
+  local id=$1
+  shift
+  local topics=() filter
+  for filter in "$@"; do topics+=(-t "$filter"); done
+  mq mosquitto_sub -d -h "$broker" -V 5 -i "$id" -u "$id" -P "$(password "$id")" "${topics[@]}" -W 3 2>&1
+}
+out=$(subscribe5 bridge disc/status disc/#) || true
 evidence <<<"$out"
-check "a contributor may not send to the status topic (PUBACK 135)" has "$out" "$refused"
-out=$(contribute bridge disc/light/node-a/config bridged) || true
+check "a subscription an allow entry covers is granted, one it does not cover is refused" \
+  has "$out" '^Subscribed \(mid: 1\): 0, (128|135)$'
+# shellcheck disable=SC2016 # '$SYS/#' is a topic, not an expansion.
+out=$(subscribe5 watcher disc/light/# disc/private/x '#' disc/# '$SYS/#') || true
 evidence <<<"$out"
-check "an anyNode contributor may send under any node (disc/light/node-a/config)" has "$out" "$accepted"
-out=$(contribute bridge disc/status online) || true
-evidence <<<"$out"
-check "an anyNode contributor may not send to the status topic (PUBACK 135)" has "$out" "$refused"
+check "allow # with deny disc/private/#: disc/light/# granted; disc/private/x, #, disc/# and \$SYS/# refused" \
+  has "$out" '^Subscribed \(mid: 1\): 0, (128|135), (128|135), (128|135), (128|135)$'
 
 # ---------------------------------------------------------------- 4. rights change live
 
@@ -423,11 +444,11 @@ writer_says() { docker exec livetest-sub-writer sh -c "echo $1 >>/tmp/lines"; }
 wait_until 10 bash -c "docker logs livetest-sub-writer 2>&1 | grep -q 'CONNACK (0)'"
 writer_says m1-before-grant
 sleep 2
-replace_login writer 1 '["w1","w2"]' '[]'
+replace_login writer 1 "$(acl allow:publish,subscribe:w1/# allow:publish,subscribe:w2/#)"
 sleep 2
 writer_says m2-after-grant
 sleep 2
-replace_login reader 1 '[]' '["w1"]'
+replace_login reader 1 "$(acl allow:subscribe:w1/#)"
 sleep 2
 writer_says m3-after-read-revoked
 sleep 3
@@ -442,7 +463,7 @@ check "the writer never reconnected" test "$(count "$wlog" 'sending CONNECT')" =
 check "the reader never reconnected" test "$(count "$rlog" 'sending CONNECT')" = 1
 check "neither was disconnected by the check" \
   test "$(metric 'mqtt_login_disconnects_total{reason="rotated"}')" = 0.0
-replace_login reader 1 '[]' '["w1","w2"]'
+replace_login reader 1 "$(acl allow:subscribe:w1/# allow:subscribe:w2/#)"
 
 # ---------------------------------------------------------------- 3. rotation and removal
 
@@ -489,7 +510,7 @@ exercise() {
   check "$what: the MQTT 5 client's retry with the old password is refused (134)" \
     has "$(sub_logs "$id5")" 'CONNACK \(134\)'
 }
-rotate() { for id in rot3 rot5; do replace_login "$id" 2 "[\"$id\"]" '[]'; done; }
+rotate() { for id in rot3 rot5; do replace_login "$id" 2 "$(acl "allow:publish,subscribe:$id/#")"; done; }
 remove() { kc -n "$namespace" delete mqttlogin del3 del5 >/dev/null; }
 exercise "rotation (new password hash)" rot3 rot5 rotate
 exercise "removal (object deleted)" del3 del5 remove

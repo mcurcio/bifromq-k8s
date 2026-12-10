@@ -1,8 +1,8 @@
 package io.github.mcurcio.bifromq.k8s;
 
+import io.github.mcurcio.bifromq.k8s.core.AclRule;
 import io.github.mcurcio.bifromq.k8s.core.LoginRecord;
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
-import io.github.mcurcio.bifromq.k8s.core.TreeRule;
 import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics;
 import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics.Action;
 import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics.AuthRefusal;
@@ -30,9 +30,9 @@ import org.pf4j.Extension;
  *       and a password that matches its {@code passwordHash}. It is stamped with the login's session
  *       stamp ({@link #SESSION_STAMP_ATTR}, derived from the password hash) and given the configured
  *       tenant ({@code MQTTLOGIN_TENANT_ID}).
- *   <li>A check needs the session's login in the table with the same session stamp, then the tree
- *       rule: send for publish, listen for subscribe (delivery is re-asked as a subscribe).
- *       Unsubscribe is always granted.
+ *   <li>A check needs the session's login in the table with the same session stamp, then the
+ *       login's ACL ({@link AclRule}): publish for a publish, subscribe for a subscribe (delivery is
+ *       re-asked as a subscribe). Unsubscribe is always granted.
  *   <li>Fails closed: an error is a Reject{Error} or a Denied, never a grant.
  * </ul>
  *
@@ -129,8 +129,8 @@ public final class MqttLoginAuthProvider implements IAuthProvider {
       }
       boolean allowed =
           switch (type) {
-            case PUB -> TreeRule.maySend(login.get(), action.getPub().getTopic());
-            case SUB -> TreeRule.mayListen(login.get(), action.getSub().getTopicFilter());
+            case PUB -> AclRule.mayPublish(login.get(), action.getPub().getTopic());
+            case SUB -> AclRule.maySubscribe(login.get(), action.getSub().getTopicFilter());
             case CONN -> true;
             default -> false;
           };

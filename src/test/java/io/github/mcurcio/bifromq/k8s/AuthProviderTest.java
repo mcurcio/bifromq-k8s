@@ -3,7 +3,10 @@ package io.github.mcurcio.bifromq.k8s;
 import static io.github.mcurcio.bifromq.k8s.TestContexts.metric;
 import static io.github.mcurcio.bifromq.k8s.TestContexts.session;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.stamp;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.allow;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.deny;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.login;
+import static io.github.mcurcio.bifromq.k8s.core.Specs.withAcl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -43,9 +46,12 @@ class AuthProviderTest {
   }
 
   private void read() {
-    Map<String, Object> lamp = login("lamp");
-    lamp.put("owns", List.of("lamp"));
-    lamp.put("reads", List.of("camera/events"));
+    Map<String, Object> lamp =
+        withAcl(
+            login("lamp"),
+            allow("lamp/#", "publish", "subscribe"),
+            deny("lamp/locked", "publish"),
+            allow("camera/events/#", "subscribe"));
     context.table().replaceAll(Map.of("mqtt/lamp", lamp), T0);
   }
 
@@ -169,20 +175,22 @@ class AuthProviderTest {
   }
 
   @Test
-  void publishFollowsMaySend() {
+  void publishFollowsTheAcl() {
     read();
     assertTrue(check(session("lamp", FP), pub("lamp/state")).hasGranted());
+    assertTrue(check(session("lamp", FP), pub("lamp/locked")).hasDenied(), "deny wins");
     CheckResult denied = check(session("lamp", FP), pub("camera/events"));
     assertTrue(denied.hasDenied());
     assertEquals(
-        1.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"not_granted\"}"));
+        2.0, metric(context.metrics(), "mqtt_login_permission_refusals_total{action=\"pub\",reason=\"not_granted\"}"));
   }
 
   @Test
-  void subscribeFollowsMayListen() {
+  void subscribeFollowsTheAcl() {
     read();
     assertTrue(check(session("lamp", FP), sub("camera/events/#")).hasGranted());
     assertTrue(check(session("lamp", FP), sub("lampx/#")).hasDenied());
+    assertTrue(check(session("lamp", FP), sub("camera/#")).hasDenied(), "wider than the entry");
     assertTrue(check(session("lamp", FP), sub("$share/g/lamp/#")).hasDenied());
   }
 
