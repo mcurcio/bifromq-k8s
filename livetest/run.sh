@@ -199,7 +199,7 @@ if [ "${server%%.*}" -lt 28 ]; then
   exit 1
 fi
 if [ -z "${PLUGIN_IMAGE:-}" ]; then
-  log "building $plugin_image from $repo (runs the plugin's unit tests)"
+  log "building $plugin_image from $repo (its unit tests run unless the build cache already holds that layer)"
   # BUILDX_CACHE_FROM (optional): a buildx --cache-from value, as in scripts/release-build.sh.
   cache=()
   if [ -n "${BUILDX_CACHE_FROM:-}" ]; then cache=(--cache-from "$BUILDX_CACHE_FROM"); fi

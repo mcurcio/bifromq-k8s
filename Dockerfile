@@ -28,7 +28,7 @@ COPY pom.xml ./
 # fetch it too, at the pom's surefire.version.
 RUN mvn -B -ntp -C -Dmaven.repo.local=/deps dependency:go-offline \
  && mvn -B -ntp -C -Dmaven.repo.local=/deps dependency:get \
-      -Dartifact="org.apache.maven.surefire:surefire-junit-platform:$(mvn -B -q -Dmaven.repo.local=/deps help:evaluate -Dexpression=surefire.version -DforceStdout)"
+      -Dartifact="org.apache.maven.surefire:surefire-junit-platform:$(mvn -B -q -C -Dmaven.repo.local=/deps help:evaluate -Dexpression=surefire.version -DforceStdout)"
 
 ARG VERSION=0.0.0-SNAPSHOT
 COPY deploy ./deploy
