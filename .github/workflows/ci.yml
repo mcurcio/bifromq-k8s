@@ -44,7 +44,13 @@ jobs:
           cache-from: type=gha,scope=build
           cache-to: type=gha,mode=max,scope=build
       - run: scripts/smoke.sh "${IMAGE_NAME}:ci"
+      # The build job's cache (type=gha, scope build), read by the plain buildx calls in the scripts below via
+      # BUILDX_CACHE_FROM: the dependency layer is downloaded once per pom.xml, not once per job. This action
+      # exposes the cache service's URL and token to those calls.
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
       - run: scripts/release-build.sh 0.0.0-ci
+        env:
+          BUILDX_CACHE_FROM: type=gha,scope=build
 
   # The plugin in the official broker against a real API server (k3s) and real MQTT clients: livetest/README.md.
   livetest:
@@ -56,7 +62,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The build job's cache (type=gha, scope build), read by the plain buildx calls in the scripts below via
+      # BUILDX_CACHE_FROM: the dependency layer is downloaded once per pom.xml, not once per job. This action
+      # exposes the cache service's URL and token to those calls.
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
       - run: livetest/run.sh
+        env:
+          BUILDX_CACHE_FROM: type=gha,scope=build
       # Results and logs only: run.sh deletes the service-account token when it ends, and the token's folder is
       # excluded here as well.
       - if: failure()
@@ -96,10 +109,13 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      # The build job's cache for the release build (scripts/release-build.sh), as in the build job.
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
       - name: semantic-release
         id: release
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          BUILDX_CACHE_FROM: type=gha,scope=build
         run: npx --no-install semantic-release
       # The release's assets, for the image job: the image is made from this jar, not a second build.
       - if: steps.release.outputs.version != ''
