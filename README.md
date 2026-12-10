@@ -77,14 +77,17 @@ when it is.
 
 ## Upgrading from 1.x
 
-2.0.0 changes the MqttLogin type in place (still `v1`), with no conversion: no MqttLogin objects
-were in use when it was made, so none needs migrating. Install the new type definition and write
-objects in the new form:
+2.0.0 changes the MqttLogin type in place (still `v1`) and the API server does not convert old
+objects. Install the new type definition, then rewrite each object:
 
-- `passwordSha256: <hex>` is now `passwordHash: sha256:<hex>`.
-- `fingerprint` is gone: the plugin derives each session's stamp from the password hash.
-- A `contributes` entry now lets the login send only under its own node
-  (`<tree>/<component>/<clientId>/...`); set `anyNode: true` on an entry for the old, tree-wide right.
+- Replace `passwordSha256: <hex>` with `passwordHash: sha256:<hex>` (the same hex digits). The
+  session stamp now comes from this field, so the change ends each login's open sessions once;
+  clients reconnect with the same password.
+- Delete `fingerprint`: the plugin derives each session's stamp from the password hash.
+- Add `anyNode: true` to each `contributes` entry to keep the 1.x right to send anywhere in the
+  tree. Without it, an entry lets the login send only under its own node
+  (`<tree>/<component>/<clientId>/...`).
+- A client id may no longer hold `/`: give such a login a new client id.
 - The mass-removal hold is gone (and with it the `mqtt_login_held_removals` metric): a deleted
   object takes effect at once.
 
@@ -111,7 +114,7 @@ namespaced, kind `MqttLogin` (`kubectl get mqttlogins` shows each login's client
 
 | Field | Required | Meaning |
 |---|---|---|
-| `spec.clientId` | yes | The login's client id and username (1-128 characters, no `+` or `#`). The object's name is only a key. |
+| `spec.clientId` | yes | The login's client id and username (1-128 characters, no `+`, `#` or `/`, so it is one topic level). The object's name is only a key. |
 | `spec.passwordHash` | yes | The password's hash, `<algorithm>:<lowercase hex>`. Accepted today: `sha256:` and the 64-digit SHA-256 of the password (UTF-8). A new hash ends the login's open sessions. |
 | `spec.owns` | no | Trees (at most 64) the login may send and listen to anywhere inside. |
 | `spec.reads` | no | Trees (at most 64) the login may listen to anywhere inside. |
@@ -124,7 +127,8 @@ is inside a tree when it is the tree or continues it after a `/`.
 A **contributed tree** follows the [Home Assistant MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 layout, `<prefix>/<component>/<node_id>/<object_id>/config`, with the login's client id as the
 node id. A device publishing its own entries (`homeassistant/sensor/sensor-1/temperature/config`)
-needs no more, and one contributor cannot overwrite another's retained entries. A bridge whose
+needs no more. A client id is a single topic level, so one login's node never contains another's
+and one contributor cannot overwrite another's retained entries. A bridge whose
 devices each publish under their own node id (a Zigbee or Z-Wave bridge, for example) sets
 `anyNode: true` on its entry. An entry without a node id
 (`<prefix>/<component>/<object_id>/config`) is allowed only when its object id is the client id;

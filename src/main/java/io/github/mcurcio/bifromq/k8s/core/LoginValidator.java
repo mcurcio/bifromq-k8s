@@ -51,7 +51,7 @@ public final class LoginValidator {
   /** The required fields of a {@code contributes[]} entry ({@code anyNode} defaults to false). */
   public static final Set<String> CONTRIBUTE_REQUIRED_FIELDS = Set.of(FIELD_TREE, FIELD_STATUS_TOPIC);
 
-  public static final String CLIENT_ID_PATTERN = "^[^+#]+$";
+  public static final String CLIENT_ID_PATTERN = "^[^+#/]+$";
   public static final int CLIENT_ID_MIN_LENGTH = 1;
   public static final int CLIENT_ID_MAX_LENGTH = 128;
 

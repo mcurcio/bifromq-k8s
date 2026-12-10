@@ -401,11 +401,13 @@ out=$(contribute node-a disc/light/bridge/config other) || true
 evidence <<<"$out"
 check "a contributor may not send under another node (disc/light/bridge/config: PUBACK 135)" has "$out" "$refused"
 out=$(contribute node-a disc/status online) || true
+evidence <<<"$out"
 check "a contributor may not send to the status topic (PUBACK 135)" has "$out" "$refused"
 out=$(contribute bridge disc/light/node-a/config bridged) || true
 evidence <<<"$out"
 check "an anyNode contributor may send under any node (disc/light/node-a/config)" has "$out" "$accepted"
 out=$(contribute bridge disc/status online) || true
+evidence <<<"$out"
 check "an anyNode contributor may not send to the status topic (PUBACK 135)" has "$out" "$refused"
 
 # ---------------------------------------------------------------- 4. rights change live

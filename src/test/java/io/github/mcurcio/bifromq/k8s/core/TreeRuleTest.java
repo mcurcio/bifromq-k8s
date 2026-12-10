@@ -152,13 +152,18 @@ class TreeRuleTest {
   }
 
   @Test
-  void ownNodeMatchesAClientIdWithLevelsLiterally() {
-    Map<String, Object> spec = login("dev/kitchen");
+  void ownNodeIsExactlyOneLevelEqualToTheClientId() {
+    // Login "a" never reaches the node a login "a/b" would have: the level after the component
+    // must equal the client id (a client id holds no '/', so no node contains another).
+    Map<String, Object> spec = login("a");
     spec.put("contributes", List.of(contribute("hub", "hub/status")));
-    LoginRecord r = Specs.record(spec);
-    assertTrue(TreeRule.maySend(r, "hub/light/dev/kitchen/config"));
-    assertFalse(TreeRule.maySend(r, "hub/light/dev/config"));
-    assertFalse(TreeRule.maySend(r, "hub/light/dev/kitchenx/config"));
+    LoginRecord a = Specs.record(spec);
+    assertTrue(TreeRule.maySend(a, "hub/light/a/b/config"));
+    assertFalse(TreeRule.maySend(a, "hub/light/ab/config"));
+    assertFalse(TreeRule.maySend(a, "hub/light/b/a/config"));
+    // The component level may not be empty.
+    assertFalse(TreeRule.maySend(lamp(), "hub//lamp/config"));
+    assertFalse(TreeRule.maySend(lamp(), "hub//lamp"));
   }
 
   @Test

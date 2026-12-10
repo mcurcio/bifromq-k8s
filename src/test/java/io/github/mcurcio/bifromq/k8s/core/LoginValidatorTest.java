@@ -74,7 +74,7 @@ class LoginValidatorTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"", "a+b", "a#", "#", "+"})
+  @ValueSource(strings = {"", "a+b", "a#", "#", "+", "dev/kitchen", "/", "a/"})
   void badClientIds(String clientId) {
     invalid(with(login("a"), "clientId", clientId));
   }
@@ -88,8 +88,8 @@ class LoginValidatorTest {
   }
 
   @Test
-  void clientIdMayHoldSlashAndDollar() {
-    valid(with(login("a"), "clientId", "dev/kitchen$1"));
+  void clientIdMayHoldDollar() {
+    valid(with(login("a"), "clientId", "kitchen$1"));
   }
 
   @Test

@@ -35,7 +35,7 @@ spec:
                 description: 'The login''s client id and username. Authoritative: the object''s name is only a key derived from it.'
                 maxLength: 128
                 minLength: 1
-                pattern: ^[^+#]+$
+                pattern: ^[^+#/]+$
                 type: string
               commands:
                 description: Command topics this login may send to, per tree.

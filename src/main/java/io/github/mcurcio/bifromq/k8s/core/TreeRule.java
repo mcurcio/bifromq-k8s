@@ -86,18 +86,19 @@ public final class TreeRule {
   }
 
   /**
-   * {@code topic} is {@code <tree>/<component>/<clientId>} or lies under it, for any one {@code
-   * component} level (the filter {@code <tree>/+/<clientId>/#}). Compared literally, never built
-   * into a filter, so no character of the client id can act as a wildcard.
+   * {@code topic} is {@code <tree>/<component>/<clientId>} or lies under it, for any one non-empty
+   * {@code component} level (the filter {@code <tree>/+/<clientId>/#}). The node is exactly one
+   * level that equals the client id (a client id holds no '/'), so one login's node never contains
+   * another's. Compared literally, never built into a filter, so no character of the client id
+   * can act as a wildcard.
    */
   static boolean underOwnNode(String tree, String clientId, String topic) {
     String treePrefix = tree + LEVEL;
     if (!topic.startsWith(treePrefix)) {
       return false;
     }
-    String afterTree = topic.substring(treePrefix.length());
-    int componentEnd = afterTree.indexOf(LEVEL);
-    return componentEnd >= 0 && inside(clientId, afterTree.substring(componentEnd + 1));
+    String[] levels = topic.substring(treePrefix.length()).split(LEVEL, -1);
+    return levels.length >= 2 && !levels[0].isEmpty() && levels[1].equals(clientId);
   }
 
   /**
