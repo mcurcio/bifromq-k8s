@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -46,6 +48,51 @@ class TopicFiltersTest {
     for (String bad : List.of("", "+", "#", "a/+", "a/#", "a+", "a\0")) {
       assertFalse(TopicFilters.isTopic(bad), bad);
     }
+  }
+
+  @Test
+  void thePatternAndIsFilterAgree() {
+    Pattern pattern = Pattern.compile(TopicFilters.FILTER_PATTERN);
+    List<String> corpus = new ArrayList<>(filters());
+    corpus.addAll(
+        List.of("a+", "+a", "a#", "#a", "#/a", "a/#/b", "a/#/", "a/b#", "a/+b", "++", "##", "a\0b", "#/#", "+/#/+", "/#/"));
+    for (String f : corpus) {
+      assertEquals(pattern.matcher(f).matches(), TopicFilters.isFilter(f), f);
+    }
+  }
+
+  @Test
+  void aFilterOfManyLevelsIsCheckedWithoutRecursion() {
+    // The pattern recurses once per level; isFilter must not, whatever the broker's length limit.
+    assertTrue(TopicFilters.isFilter("/".repeat(200_000)));
+    assertTrue(TopicFilters.isFilter("/".repeat(200_000) + "#"));
+    assertFalse(TopicFilters.isFilter("/".repeat(200_000) + "a#"));
+  }
+
+  // ---- shared subscriptions ----------------------------------------------------------------
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "a/#             | a/#",
+        "$share          | $share",
+        "$SYS/x          | $SYS/x",
+        "$share/g/a/#    | a/#",
+        "$oshare/g/+     | +",
+        "$share/g/$SYS/# | $SYS/#",
+        "$share/g//a     | /a",
+        "$share/g/$share/h/a | $share/h/a",
+      })
+  void theFilterASubscriptionReceivesFrom(String subscription, String filter) {
+    assertEquals(Optional.of(filter), TopicFilters.subscribedFilter(subscription), subscription);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"", "a#", "$share/", "$share/g", "$share//a", "$share/g/", "$share/g+/a", "$share/#/a", "$share/g/a#", "$oshare/", "$share/g\0/a"})
+  void malformedSubscriptions(String subscription) {
+    assertEquals(Optional.empty(), TopicFilters.subscribedFilter(subscription), subscription);
   }
 
   // ---- matches -----------------------------------------------------------------------------
@@ -151,6 +198,9 @@ class TopicFiltersTest {
         "$SYS/#  | $SYS/+",
         "$SYS/#  | $SYS",
         "a/+/#   | a/$x/#",
+        "/+/#    | /#",
+        "+/+/#   | /#",
+        "/#      | /+/#",
       })
   void covering(String outer, String inner) {
     assertTrue(TopicFilters.covers(outer, inner), outer + " covers " + inner);
@@ -204,7 +254,6 @@ class TopicFiltersTest {
         "+       | x/#",
         "$SYS/#  | $SYS/+",
         "$SYS/+  | $SYS/x",
-        "/#      | +",
         "a//#    | a/+/b",
       })
   void intersecting(String a, String b) {
@@ -228,6 +277,7 @@ class TopicFiltersTest {
         "+/#     | $SYS",
         "$a/#    | $b/#",
         "a/b/#   | a/c/#",
+        "/#      | +",
       })
   void disjoint(String a, String b) {
     assertFalse(TopicFilters.intersects(a, b), a + " misses " + b);
@@ -263,6 +313,7 @@ class TopicFiltersTest {
     List<String> plain = joined(FILTER_LEVELS, 3);
     List<String> out = new ArrayList<>(plain);
     out.add("#");
+    out.add("/#");
     for (String f : plain) {
       out.add(f + "/#");
     }

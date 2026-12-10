@@ -29,7 +29,7 @@ spec:
       openAPIV3Schema:
         properties:
           spec:
-            description: 'One MQTT login and its access list. Deny wins: a publish to a topic needs an allow entry for publish whose filter matches it and no deny entry for publish whose filter matches it; a subscribe to a filter needs an allow entry for subscribe whose filter covers it and no deny entry for subscribe whose filter shares a topic with it. A missing or empty acl gives no rights.'
+            description: 'One MQTT login and its access list. Deny wins: a publish to a topic needs an allow entry for publish whose filter matches it and no deny entry for publish whose filter matches it; a subscribe to a filter needs an allow entry for subscribe whose filter covers it and no deny entry for subscribe whose filter shares a topic with it. A shared subscription ($share/<group>/F or $oshare/<group>/F) is decided as a subscription to F. A missing or empty acl gives no rights.'
             properties:
               acl:
                 description: The login's access entries, in any order (at most 64).

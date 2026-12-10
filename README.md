@@ -142,6 +142,11 @@ namespaced, kind `MqttLogin` (`kubectl get mqttlogins` shows each login's client
   topic with it. So with `allow #` and `deny home/private/#`, `home/public/#` is granted, while
   `home/#` and `#` are refused (they would receive from `home/private`). One subscription is
   never pieced together from several entries: `allow a/x` and `allow a/y` do not grant `a/+`.
+- A **shared subscription** (MQTT 5's `$share/<group>/<filter>`, or BifroMQ's ordered
+  `$oshare/<group>/<filter>`) receives from `<filter>`, so it is decided as a subscription to
+  `<filter>`: the group is not part of the filter. With `allow home/#` and `deny home/secret/#`,
+  `$share/g/home/public/#` is granted and `$share/g/home/secret/#` refused. An entry whose filter
+  starts with `$share/` therefore grants no subscription.
 - Matching is MQTT's: `+` matches exactly one level (an empty one too), and a final `#` matches
   any number of levels, including none (`a/#` matches `a`).
 - The standard rule for `$` topics: a filter whose first level is `+` or `#` never matches a

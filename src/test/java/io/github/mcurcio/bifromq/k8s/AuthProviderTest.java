@@ -191,7 +191,8 @@ class AuthProviderTest {
     assertTrue(check(session("lamp", FP), sub("camera/events/#")).hasGranted());
     assertTrue(check(session("lamp", FP), sub("lampx/#")).hasDenied());
     assertTrue(check(session("lamp", FP), sub("camera/#")).hasDenied(), "wider than the entry");
-    assertTrue(check(session("lamp", FP), sub("$share/g/lamp/#")).hasDenied());
+    assertTrue(check(session("lamp", FP), sub("$share/g/lamp/#")).hasGranted(), "decided on lamp/#");
+    assertTrue(check(session("lamp", FP), sub("$share/g/camera/#")).hasDenied(), "decided on camera/#");
   }
 
   @Test

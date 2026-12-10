@@ -125,8 +125,42 @@ class AclRuleTest {
     assertFalse(AclRule.mayPublish(r, "$SYS/x"));
     assertFalse(AclRule.mayPublish(r, "$x"));
     assertFalse(AclRule.maySubscribe(r, "$SYS/#"));
-    assertFalse(AclRule.maySubscribe(r, "$share/g/a"));
     assertTrue(AclRule.maySubscribe(r, "#"));
+  }
+
+  @Test
+  void aSharedSubscriptionIsDecidedOnItsFilter() {
+    LoginRecord r = acl(allow("home/#", "subscribe"), deny("home/secret/#", "subscribe"));
+    for (String prefix : List.of("$share/g/", "$oshare/g/")) {
+      assertTrue(AclRule.maySubscribe(r, prefix + "home/public/#"), prefix);
+      assertFalse(AclRule.maySubscribe(r, prefix + "home/secret/#"), prefix + ": deny wins");
+      assertFalse(AclRule.maySubscribe(r, prefix + "home/secret/x"), prefix + ": deny wins");
+      assertFalse(AclRule.maySubscribe(r, prefix + "home/#"), prefix + ": meets the deny");
+      assertFalse(AclRule.maySubscribe(r, prefix + "work/#"), prefix + ": no allow covers it");
+    }
+  }
+
+  @Test
+  void aSharedSubscriptionIsNotADollarTopic() {
+    LoginRecord r = acl(allow("#", "subscribe"));
+    assertTrue(AclRule.maySubscribe(r, "$share/g/a"), "receives from a, which '#' covers");
+    assertFalse(AclRule.maySubscribe(r, "$share/g/$SYS/#"), "still a '$' filter after the group");
+  }
+
+  @Test
+  void anEntryNamingTheSharePrefixGrantsNoSharedSubscription() {
+    // The group is not part of the filter, so this entry's filter covers no subscription's.
+    LoginRecord r = acl(allow("$share/+/home/#", "subscribe"));
+    assertFalse(AclRule.maySubscribe(r, "$share/g/home/x"));
+    assertFalse(AclRule.maySubscribe(r, "home/x"));
+  }
+
+  @Test
+  void malformedSharedSubscriptionsAreNeverAllowed() {
+    LoginRecord r = acl(allow("#", "subscribe"));
+    for (String s : List.of("$share/", "$share/g", "$share//a", "$share/g/", "$share/g+/a", "$share/#/a", "$share/g/a#", "$oshare/g")) {
+      assertFalse(AclRule.maySubscribe(r, s), s);
+    }
   }
 
   @Test

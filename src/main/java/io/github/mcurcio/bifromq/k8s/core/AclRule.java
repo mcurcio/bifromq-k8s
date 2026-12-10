@@ -2,6 +2,7 @@ package io.github.mcurcio.bifromq.k8s.core;
 
 import io.github.mcurcio.bifromq.k8s.core.AclEntry.Action;
 import io.github.mcurcio.bifromq.k8s.core.AclEntry.Effect;
+import java.util.Optional;
 import java.util.function.Predicate;
 
 /**
@@ -15,6 +16,10 @@ import java.util.function.Predicate;
  *       entry naming {@code subscribe}, and no {@code deny} entry naming {@code subscribe} has a
  *       filter that shares a topic with F.
  * </ul>
+ *
+ * <p>A shared subscription ({@code $share/<group>/F}, or BifroMQ's ordered {@code
+ * $oshare/<group>/F}) receives from F, so it is decided as a subscription to F: the group is not
+ * part of the filter, and a deny on F refuses its shared form too.
  *
  * <p>Matching is {@link TopicFilters}'s. A malformed topic or filter is never allowed.
  */
@@ -31,11 +36,13 @@ public final class AclRule {
     return decide(login, Action.PUBLISH, matchesTopic, matchesTopic);
   }
 
-  /** True when {@code login} may subscribe to {@code filter}. */
-  public static boolean maySubscribe(LoginRecord login, String filter) {
-    if (!TopicFilters.isFilter(filter)) {
+  /** True when {@code login} may subscribe to {@code subscription} (shared or not). */
+  public static boolean maySubscribe(LoginRecord login, String subscription) {
+    Optional<String> received = TopicFilters.subscribedFilter(subscription);
+    if (received.isEmpty()) {
       return false;
     }
+    String filter = received.get();
     return decide(
         login,
         Action.SUBSCRIBE,
