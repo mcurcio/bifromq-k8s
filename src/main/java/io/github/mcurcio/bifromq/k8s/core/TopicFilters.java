@@ -24,16 +24,15 @@ public final class TopicFilters {
   public static final String FILTER_PATTERN =
       "^(#|(\\+|[^+#/\\x00]*)(/(\\+|[^+#/\\x00]*))*(/#)?)$";
 
-  private static final String LEVEL = "/";
-  private static final String SINGLE_LEVEL = "+";
-  private static final String MULTI_LEVEL = "#";
+  static final String SINGLE_LEVEL = "+";
+  static final String MULTI_LEVEL = "#";
   private static final String SYSTEM_PREFIX = "$";
 
   /**
    * Shared-subscription prefixes: MQTT 5's {@code $share/<group>/} and BifroMQ's ordered {@code
    * $oshare/<group>/}. The group is not part of the filter the subscription receives from.
    */
-  private static final List<String> SHARE_PREFIXES = List.of("$share/", "$oshare/");
+  static final List<String> SHARE_PREFIXES = List.of("$share/", "$oshare/");
 
   private TopicFilters() {}
 
@@ -45,7 +44,7 @@ public final class TopicFilters {
     if (filter == null || filter.isEmpty()) {
       return false;
     }
-    String[] levels = levels(filter);
+    String[] levels = TopicLevels.split(filter);
     for (int i = 0; i < levels.length; i++) {
       String level = levels[i];
       if (level.equals(MULTI_LEVEL)) {
@@ -88,6 +87,11 @@ public final class TopicFilters {
     return isFilter(filter) ? Optional.of(filter) : Optional.empty();
   }
 
+  /** True for a filter that starts with a shared-subscription prefix. */
+  public static boolean isShared(String filter) {
+    return SHARE_PREFIXES.stream().anyMatch(filter::startsWith);
+  }
+
   /** True for a well-formed topic name (non-empty, no '+', '#' or NUL). */
   public static boolean isTopic(String topic) {
     return topic != null
@@ -98,9 +102,9 @@ public final class TopicFilters {
   }
 
   /** True when {@code filter} matches the topic name {@code topic}. Both must be well formed. */
-  public static boolean matches(String filter, String topic) {
-    String[] f = levels(filter);
-    String[] t = levels(topic);
+  public static boolean matches(TopicLevels filter, TopicLevels topic) {
+    String[] f = filter.levels();
+    String[] t = topic.levels();
     if (isWildcard(f[0]) && isSystem(t[0])) {
       return false;
     }
@@ -120,9 +124,9 @@ public final class TopicFilters {
    * True when every topic {@code inner} matches is matched by {@code outer} ({@code inner} is a
    * subset of {@code outer}). Both must be well formed.
    */
-  public static boolean covers(String outer, String inner) {
-    String[] o = levels(outer);
-    String[] n = topicLevels(inner);
+  public static boolean covers(TopicLevels outer, TopicLevels inner) {
+    String[] o = outer.levels();
+    String[] n = inner.topicLevels();
     // inner's '$' topics (a literal first level starting with '$') escape a wildcard first level.
     if (isWildcard(o[0]) && isSystem(n[0])) {
       return false;
@@ -144,9 +148,9 @@ public final class TopicFilters {
   }
 
   /** True when some topic is matched by both {@code a} and {@code b}. Both must be well formed. */
-  public static boolean intersects(String a, String b) {
-    String[] x = topicLevels(a);
-    String[] y = topicLevels(b);
+  public static boolean intersects(TopicLevels a, TopicLevels b) {
+    String[] x = a.topicLevels();
+    String[] y = b.topicLevels();
     // A literal '$' first level matches only '$' topics, which a wildcard first level never does.
     if ((isWildcard(x[0]) && isSystem(y[0])) || (isWildcard(y[0]) && isSystem(x[0]))) {
       return false;
@@ -164,25 +168,6 @@ public final class TopicFilters {
         return false;
       }
     }
-  }
-
-  private static String[] levels(String s) {
-    return s.split(LEVEL, -1);
-  }
-
-  /**
-   * A filter's levels, rewritten so a final '#' cannot stand for no topic. '#' taking no level
-   * leaves zero levels after "#" and the empty string after "/#", and neither is a topic; so
-   * "#" matches exactly what "+/#" does, and "/#" exactly what "/+/#" does.
-   */
-  private static String[] topicLevels(String filter) {
-    if (filter.equals(MULTI_LEVEL)) {
-      return new String[] {SINGLE_LEVEL, MULTI_LEVEL};
-    }
-    if (filter.equals(LEVEL + MULTI_LEVEL)) {
-      return new String[] {"", SINGLE_LEVEL, MULTI_LEVEL};
-    }
-    return levels(filter);
   }
 
   private static boolean isWildcard(String level) {

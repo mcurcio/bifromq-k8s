@@ -12,8 +12,9 @@ import java.util.regex.Pattern;
  * UTF-8 password, 64 hex digits) is accepted.
  *
  * <p>It also gives the login's session stamp: a digest of the hash string, so it changes exactly when
- * the password does, and a session stamped with an older one is ended. The stamp is a digest rather
- * than the hash itself so the password hash is never copied into a session's metadata.
+ * the password does, and a session stamped with an older one is ended. The stamp is a digest so
+ * that the hash string itself is not stored in a session's metadata; that is all it does. Like the
+ * hash, it lets whoever reads it test guesses at a weak password.
  */
 public final class PasswordHash {
 

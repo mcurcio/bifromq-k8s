@@ -148,14 +148,6 @@ class AclRuleTest {
   }
 
   @Test
-  void anEntryNamingTheSharePrefixGrantsNoSharedSubscription() {
-    // The group is not part of the filter, so this entry's filter covers no subscription's.
-    LoginRecord r = acl(allow("$share/+/home/#", "subscribe"));
-    assertFalse(AclRule.maySubscribe(r, "$share/g/home/x"));
-    assertFalse(AclRule.maySubscribe(r, "home/x"));
-  }
-
-  @Test
   void malformedSharedSubscriptionsAreNeverAllowed() {
     LoginRecord r = acl(allow("#", "subscribe"));
     for (String s : List.of("$share/", "$share/g", "$share//a", "$share/g/", "$share/g+/a", "$share/#/a", "$share/g/a#", "$oshare/g")) {

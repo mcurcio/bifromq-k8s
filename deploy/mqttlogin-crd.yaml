@@ -24,7 +24,7 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    name: v1
+    name: v2
     schema:
       openAPIV3Schema:
         properties:
@@ -52,11 +52,14 @@ spec:
                       - deny
                       type: string
                     filter:
-                      description: 'An MQTT topic filter: ''+'' only as a whole level, ''#'' only as the whole last level. A filter whose first level is ''+'' or ''#'' never matches a topic starting with ''$''.'
+                      description: 'An MQTT topic filter: ''+'' only as a whole level, ''#'' only as the whole last level. A filter whose first level is ''+'' or ''#'' never matches a topic starting with ''$''. A filter may not name a shared subscription: an entry for F covers $share/<group>/F too.'
                       maxLength: 256
                       minLength: 1
                       pattern: '^(#|(\+|[^+#/\x00]*)(/(\+|[^+#/\x00]*))*(/#)?)$'
                       type: string
+                      x-kubernetes-validations:
+                      - message: 'name the filter after the group: an entry for F covers $share/<group>/F and $oshare/<group>/F too'
+                        rule: '!self.startsWith(''$share/'') && !self.startsWith(''$oshare/'')'
                   required:
                   - filter
                   - actions
@@ -66,10 +69,10 @@ spec:
                 minItems: 0
                 type: array
               clientId:
-                description: 'The login''s client id and username. Authoritative: the object''s name is only a key derived from it.'
+                description: 'The login''s client id and username, without control characters. Authoritative: the object''s name is only a key derived from it.'
                 maxLength: 128
                 minLength: 1
-                pattern: ^[^+#]+$
+                pattern: '^[^\x00-\x1F\x7F-\x9F]+$'
                 type: string
               passwordHash:
                 description: 'The login''s password hash, <algorithm>:<lowercase hex>. Accepted today: sha256:<SHA-256 of the UTF-8 password>. A new hash ends the login''s open sessions.'

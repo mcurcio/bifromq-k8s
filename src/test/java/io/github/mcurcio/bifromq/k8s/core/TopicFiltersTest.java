@@ -16,6 +16,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class TopicFiltersTest {
 
+  private static boolean matches(String filter, String topic) {
+    return TopicFilters.matches(TopicLevels.of(filter), TopicLevels.of(topic));
+  }
+
+  private static boolean covers(String outer, String inner) {
+    return TopicFilters.covers(TopicLevels.of(outer), TopicLevels.of(inner));
+  }
+
+  private static boolean intersects(String a, String b) {
+    return TopicFilters.intersects(TopicLevels.of(a), TopicLevels.of(b));
+  }
+
   // ---- grammar -----------------------------------------------------------------------------
 
   @ParameterizedTest
@@ -126,7 +138,7 @@ class TopicFiltersTest {
         "a/#     | a/$x/y",
       })
   void matching(String filter, String topic) {
-    assertTrue(TopicFilters.matches(filter, topic), filter + " ~ " + topic);
+    assertTrue(matches(filter, topic), filter + " ~ " + topic);
   }
 
   @ParameterizedTest
@@ -154,20 +166,20 @@ class TopicFiltersTest {
         "$SYS/#  | SYS/x",
       })
   void notMatching(String filter, String topic) {
-    assertFalse(TopicFilters.matches(filter, topic), filter + " !~ " + topic);
+    assertFalse(matches(filter, topic), filter + " !~ " + topic);
   }
 
   @Test
   void longTopicsAtTheEdge() {
     String level = "x".repeat(255);
-    assertTrue(TopicFilters.matches("+", level));
-    assertTrue(TopicFilters.matches(level, level));
-    assertFalse(TopicFilters.matches(level, level + "x"));
+    assertTrue(matches("+", level));
+    assertTrue(matches(level, level));
+    assertFalse(matches(level, level + "x"));
     String deep = String.join("/", Collections.nCopies(200, "a"));
-    assertTrue(TopicFilters.matches("#", deep));
-    assertTrue(TopicFilters.matches(deep, deep));
-    assertTrue(TopicFilters.matches(deep + "/#", deep));
-    assertFalse(TopicFilters.matches(deep + "/+", deep));
+    assertTrue(matches("#", deep));
+    assertTrue(matches(deep, deep));
+    assertTrue(matches(deep + "/#", deep));
+    assertFalse(matches(deep + "/+", deep));
   }
 
   // ---- covers ------------------------------------------------------------------------------
@@ -203,7 +215,7 @@ class TopicFiltersTest {
         "/#      | /+/#",
       })
   void covering(String outer, String inner) {
-    assertTrue(TopicFilters.covers(outer, inner), outer + " covers " + inner);
+    assertTrue(covers(outer, inner), outer + " covers " + inner);
   }
 
   @ParameterizedTest
@@ -234,7 +246,7 @@ class TopicFiltersTest {
         "a//b    | a/b",
       })
   void notCovering(String outer, String inner) {
-    assertFalse(TopicFilters.covers(outer, inner), outer + " does not cover " + inner);
+    assertFalse(covers(outer, inner), outer + " does not cover " + inner);
   }
 
   // ---- intersects --------------------------------------------------------------------------
@@ -257,8 +269,8 @@ class TopicFiltersTest {
         "a//#    | a/+/b",
       })
   void intersecting(String a, String b) {
-    assertTrue(TopicFilters.intersects(a, b), a + " meets " + b);
-    assertTrue(TopicFilters.intersects(b, a), b + " meets " + a + " (symmetric)");
+    assertTrue(intersects(a, b), a + " meets " + b);
+    assertTrue(intersects(b, a), b + " meets " + a + " (symmetric)");
   }
 
   @ParameterizedTest
@@ -280,8 +292,8 @@ class TopicFiltersTest {
         "/#      | +",
       })
   void disjoint(String a, String b) {
-    assertFalse(TopicFilters.intersects(a, b), a + " misses " + b);
-    assertFalse(TopicFilters.intersects(b, a), b + " misses " + a + " (symmetric)");
+    assertFalse(intersects(a, b), a + " misses " + b);
+    assertFalse(intersects(b, a), b + " misses " + a + " (symmetric)");
   }
 
   // ---- covers and intersects agree with matches, exhaustively ------------------------------
@@ -331,7 +343,7 @@ class TopicFiltersTest {
     boolean[][] matched = new boolean[filters.size()][topics.size()];
     for (int i = 0; i < filters.size(); i++) {
       for (int t = 0; t < topics.size(); t++) {
-        matched[i][t] = TopicFilters.matches(filters.get(i), topics.get(t));
+        matched[i][t] = matches(filters.get(i), topics.get(t));
       }
     }
     for (int i = 0; i < filters.size(); i++) {
@@ -344,8 +356,8 @@ class TopicFiltersTest {
         }
         String a = filters.get(i);
         String b = filters.get(j);
-        assertEquals(subset, TopicFilters.covers(a, b), a + " covers " + b);
-        assertEquals(shared, TopicFilters.intersects(a, b), a + " meets " + b);
+        assertEquals(subset, covers(a, b), a + " covers " + b);
+        assertEquals(shared, intersects(a, b), a + " meets " + b);
       }
     }
   }

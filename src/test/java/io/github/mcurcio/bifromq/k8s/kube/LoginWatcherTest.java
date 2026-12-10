@@ -30,7 +30,7 @@ class LoginWatcherTest {
 
   private static final String GROUP = "mqtt.example.com";
   private static final String NS = "mqtt";
-  private static final String LIST_PATH = "/apis/" + GROUP + "/v1/namespaces/mqtt/mqttlogins";
+  private static final String LIST_PATH = "/apis/" + GROUP + "/v2/namespaces/mqtt/mqttlogins";
   private static final Duration WAIT = Duration.ofSeconds(10);
   /** How long a scripted watch stays open after its events (the mock closes it at the end). */
   private static final int OPEN_MS = 2_000;
@@ -68,7 +68,7 @@ class LoginWatcherTest {
 
   private static GenericKubernetesResource object(String clientId, String resourceVersion) {
     return new GenericKubernetesResourceBuilder()
-        .withApiVersion(GROUP + "/v1")
+        .withApiVersion(GROUP + "/v2")
         .withKind("MqttLogin")
         .withNewMetadata()
         .withNamespace(NS)
@@ -81,7 +81,7 @@ class LoginWatcherTest {
 
   private static GenericKubernetesResourceList list(String resourceVersion, String... clientIds) {
     GenericKubernetesResourceList list = new GenericKubernetesResourceList();
-    list.setApiVersion(GROUP + "/v1");
+    list.setApiVersion(GROUP + "/v2");
     list.setKind("MqttLoginList");
     list.setMetadata(new ListMetaBuilder().withResourceVersion(resourceVersion).build());
     for (String c : clientIds) {
@@ -96,7 +96,7 @@ class LoginWatcherTest {
 
   private static GenericKubernetesResource bookmark(String resourceVersion) {
     return new GenericKubernetesResourceBuilder()
-        .withApiVersion(GROUP + "/v1")
+        .withApiVersion(GROUP + "/v2")
         .withKind("MqttLogin")
         .withNewMetadata()
         .withResourceVersion(resourceVersion)

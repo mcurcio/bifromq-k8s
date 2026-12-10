@@ -40,7 +40,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class LoginWatcher implements AutoCloseable {
 
-  public static final String VERSION = "v1";
+  public static final String VERSION = "v2";
   public static final String PLURAL = "mqttlogins";
   public static final String KIND = "MqttLogin";
 

@@ -32,7 +32,8 @@ public final class AclRule {
     if (!TopicFilters.isTopic(topic)) {
       return false;
     }
-    Predicate<String> matchesTopic = f -> TopicFilters.matches(f, topic);
+    TopicLevels levels = TopicLevels.of(topic);
+    Predicate<TopicLevels> matchesTopic = f -> TopicFilters.matches(f, levels);
     return decide(login, Action.PUBLISH, matchesTopic, matchesTopic);
   }
 
@@ -42,7 +43,7 @@ public final class AclRule {
     if (received.isEmpty()) {
       return false;
     }
-    String filter = received.get();
+    TopicLevels filter = TopicLevels.of(received.get());
     return decide(
         login,
         Action.SUBSCRIBE,
@@ -51,7 +52,7 @@ public final class AclRule {
   }
 
   private static boolean decide(
-      LoginRecord login, Action action, Predicate<String> allows, Predicate<String> denies) {
+      LoginRecord login, Action action, Predicate<TopicLevels> allows, Predicate<TopicLevels> denies) {
     boolean allowed = false;
     for (AclEntry entry : login.acl()) {
       if (!entry.actions().contains(action)) {

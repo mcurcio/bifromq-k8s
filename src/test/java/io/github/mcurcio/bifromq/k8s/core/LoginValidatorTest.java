@@ -8,6 +8,7 @@ import static io.github.mcurcio.bifromq.k8s.core.Specs.with;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.withAcl;
 import static io.github.mcurcio.bifromq.k8s.core.Specs.without;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 import io.github.mcurcio.bifromq.k8s.core.AclEntry.Action;
@@ -75,7 +76,7 @@ class LoginValidatorTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"", "a+b", "a#", "#", "+", "a/+", "a/#"})
+  @ValueSource(strings = {"", "a\0", "a\tb", "a\n", "\u001f", "\u007f", "a\u0080", "\u009fb"})
   void badClientIds(String clientId) {
     invalid(with(login("a"), "clientId", clientId));
   }
@@ -89,8 +90,8 @@ class LoginValidatorTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"kitchen$1", "dev/kitchen", "/", "a/", "a//b", "$x"})
-  void clientIdMayHoldSlashAndDollar(String clientId) {
+  @ValueSource(strings = {"kitchen$1", "dev/kitchen", "/", "a//b", "$x", "a+b", "a#", "a b", "\u00a0", "é"})
+  void clientIdMayHoldAnythingPrintable(String clientId) {
     valid(with(login("a"), "clientId", clientId));
   }
 
@@ -133,6 +134,27 @@ class LoginValidatorTest {
   @ValueSource(strings = {"", "a#", "a/#/b", "#/a", "a+", "a/b+", "+a/b", "a\0b"})
   void malformedFilters(String filter) {
     invalid(withAcl(login("a"), allow(filter, "subscribe")));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"$share/g/a", "$share/+/a/#", "$share/", "$oshare/g/a", "$oshare/#"})
+  void sharedSubscriptionFiltersAreRefused(String filter) {
+    invalid(withAcl(login("a"), allow(filter, "subscribe")));
+    invalid(withAcl(login("a"), deny(filter, "subscribe")));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"$share", "$shared/g", "a/$share/g", "$oshare"})
+  void onlyTheSharePrefixesAreRefused(String filter) {
+    valid(withAcl(login("a"), allow(filter, "subscribe")));
+  }
+
+  @Test
+  void aReasonNeverHoldsTheHash() {
+    String hash = "sha256:" + "A".repeat(64);
+    Validation v = LoginValidator.validate(with(login("a"), "passwordHash", hash));
+    String reason = assertInstanceOf(Validation.Invalid.class, v).reason();
+    assertFalse(reason.contains("AAAA"), reason);
   }
 
   @Test

@@ -11,11 +11,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
- * Re-applies the MqttLogin schema (deploy/mqttlogin-crd.yaml, version v1) to one object's spec:
- * every pattern, bound, enum, required field and list uniqueness (the schema's {@code set} list
- * type). The schema has no CEL rules. An unknown field is invalid too, so a spec this plugin does
+ * Re-applies the MqttLogin schema (deploy/mqttlogin-crd.yaml, version v2) to one object's spec:
+ * every pattern, bound, enum, required field, list uniqueness (the schema's {@code set} list type)
+ * and its one CEL rule ({@link #FILTER_RULE}). An unknown field is invalid too, so a spec this plugin does
  * not fully understand never grants anything. The constants equal the schema's; SchemaContractTest reads the
  * type definition and fails when they drift.
  */
@@ -44,12 +45,23 @@ public final class LoginValidator {
   /** The values of {@code acl[].effect}. */
   public static final Set<String> EFFECT_VALUES = values(Effect.class);
 
-  public static final String CLIENT_ID_PATTERN = "^[^+#]+$";
+  /** A client id: anything but control characters (U+0000-U+001F, U+007F-U+009F). */
+  public static final String CLIENT_ID_PATTERN = "^[^\\x00-\\x1F\\x7F-\\x9F]+$";
   public static final int CLIENT_ID_MIN_LENGTH = 1;
   public static final int CLIENT_ID_MAX_LENGTH = 128;
 
   /** An entry's filter: {@link TopicFilters#FILTER_PATTERN}. */
   public static final String FILTER_PATTERN = TopicFilters.FILTER_PATTERN;
+
+  /**
+   * The schema's CEL rule on a filter. A subscription is decided on the filter after its group, so an
+   * entry that names a shared-subscription prefix would never apply, and a deny would do nothing.
+   */
+  public static final String FILTER_RULE =
+      TopicFilters.SHARE_PREFIXES.stream()
+          .map(prefix -> "!self.startsWith('" + prefix + "')")
+          .collect(Collectors.joining(" && "));
+
   public static final int FILTER_MIN_LENGTH = 1;
   public static final int FILTER_MAX_LENGTH = 256;
 
@@ -71,7 +83,7 @@ public final class LoginValidator {
       return new Validation.Invalid(e.getMessage());
     } catch (RuntimeException e) {
       // A shape no rule above names: unreadable, so it gives no rights.
-      return new Validation.Invalid("unreadable spec: " + e);
+      return new Validation.Invalid("unreadable spec: " + e.getClass().getName());
     }
   }
 
@@ -115,6 +127,10 @@ public final class LoginValidator {
               FILTER,
               FILTER_MIN_LENGTH,
               FILTER_MAX_LENGTH);
+      if (TopicFilters.isShared(filter)) {
+        throw new InvalidSpec(
+            where + "." + FIELD_FILTER + " names a shared subscription; name the filter after its group");
+      }
       String actionsWhere = where + "." + FIELD_ACTIONS;
       List<?> rawActions = list(entry.get(FIELD_ACTIONS), actionsWhere, MIN_ACTIONS, Integer.MAX_VALUE);
       List<String> actionValues = new ArrayList<>(rawActions.size());

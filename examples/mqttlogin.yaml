@@ -6,7 +6,7 @@
 #
 # Rights are an access list of MQTT topic filters. Deny wins: a deny entry overrides every allow
 # entry it overlaps, whatever the order. See the README's "The MqttLogin type".
-apiVersion: mqtt.mcurcio.github.io/v1
+apiVersion: mqtt.mcurcio.github.io/v2
 kind: MqttLogin
 metadata:
   name: sensor-1

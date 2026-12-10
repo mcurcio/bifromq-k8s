@@ -31,8 +31,10 @@ class SchemaContractTest {
       crd = YAMLMapper.builder().build().readTree(in);
     }
     JsonNode versions = crd.path("spec").path("versions");
-    assertEquals(1, versions.size(), "one served version");
+    assertEquals(1, versions.size(), "one version");
     version = versions.get(0);
+    assertEquals(true, version.path("served").asBoolean());
+    assertEquals(true, version.path("storage").asBoolean());
     spec = version.path("schema").path("openAPIV3Schema").path("properties").path("spec");
   }
 
@@ -103,12 +105,15 @@ class SchemaContractTest {
     assertEquals(LoginValidator.EFFECT_VALUES, strings(effect.path("enum")));
   }
 
-  /** The validator implements no CEL rule, so the schema must hold none. */
+  /** The validator implements exactly one CEL rule, on an entry's filter. */
   @Test
-  void noCelRules() {
+  void theOneCelRule() {
     Set<String> rules = new HashSet<>();
     collectRules(crd, rules);
-    assertEquals(Set.of(), rules);
+    assertEquals(Set.of(LoginValidator.FILTER_RULE), rules);
+    JsonNode filter = field(LoginValidator.FIELD_ACL).path("items").path("properties").path(LoginValidator.FIELD_FILTER);
+    assertEquals(
+        LoginValidator.FILTER_RULE, filter.path("x-kubernetes-validations").path(0).path("rule").asString());
   }
 
   private static void collectRules(JsonNode node, Set<String> rules) {
