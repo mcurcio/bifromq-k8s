@@ -1,0 +1,45 @@
+# Not a complete manifest: the parts of a broker pod template (in a StatefulSet or Deployment)
+# that install the plugin. The plugin image holds only the jar and is mounted as the broker's
+# plugins folder with an image volume (Kubernetes' ImageVolume feature), so the official broker
+# image runs unmodified. Pin the plugin image by version (or digest) in a real install.
+spec:
+  # The service account examples/rbac.yaml binds.
+  serviceAccountName: bifromq
+  containers:
+    - name: bifromq
+      image: apache/bifromq:4.0.1-incubating
+      env:
+        - name: EXTRA_JVM_OPTS
+          value: "-Dclient_redirect_check_interval_seconds=10 -DByPassPermCheckError=false"
+        # Optional: every key has a default (see the README's configuration table).
+        - name: MQTTLOGIN_API_GROUP
+          value: mqtt.mcurcio.github.io
+        - name: MQTTLOGIN_TENANT_ID
+          value: default
+      ports:
+        - name: mqtt
+          containerPort: 1883
+        - name: plugin-status
+          containerPort: 9180
+      # 200 once the plugin's first full read of the logins is done.
+      readinessProbe:
+        httpGet:
+          path: /ready
+          port: plugin-status
+      volumeMounts:
+        - name: plugins
+          mountPath: /home/bifromq/plugins
+          readOnly: true
+        - name: config
+          mountPath: /home/bifromq/conf/standalone.yml
+          subPath: bifromq-standalone.yml
+          readOnly: true
+  volumes:
+    - name: plugins
+      image:
+        reference: ghcr.io/mcurcio/bifromq-k8s:1.0.0
+        pullPolicy: IfNotPresent
+    # A ConfigMap made from examples/bifromq-standalone.yml.
+    - name: config
+      configMap:
+        name: bifromq-config

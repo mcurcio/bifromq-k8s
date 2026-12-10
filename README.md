@@ -1,2 +1,233 @@
 # bifromq-k8s
-Kubernetes-native MQTT logins and topic rights for Apache BifroMQ - a broker plugin that reads them from MqttLogin objects and applies changes live.
+
+A BifroMQ plugin that keeps MQTT logins and topic rights in Kubernetes: one MqttLogin object per
+login (client id, password SHA-256, fingerprint, rights stated as topic trees), watched by the
+broker. Rotating or deleting a login ends that login's open sessions without a restart.
+
+It is a [pf4j](https://pf4j.org/) plugin for [Apache BifroMQ](https://bifromq.apache.org/) 4.x
+with two extensions over one in-memory table of logins:
+
+- **`MqttLoginAuthProvider`** (the broker's auth provider) accepts a login whose client id equals
+  its username and whose password's SHA-256 matches the object's, and grants each publish and
+  subscribe by the login's trees. It never calls the Kubernetes API on a connection's path, and
+  fails closed: an error refuses or denies, never grants.
+- **`MqttLoginClientBalancer`** (the broker's client balancer) tells the broker to close an open
+  connection whose login was deleted or whose fingerprint changed (a new password), so a rotation
+  or removal takes effect within the broker's check interval.
+
+The plugin keeps the table in step with a list, then a watch with bookmarks; a lost watch marks
+the table stale (kept, never emptied) and is retried with a back-off of 1 to 30 s, and a full
+re-read every 300 s is the backstop for a watch that hangs. A mass removal (half the logins, or at
+least 2, within 60 s) is held rather than applied, so a bad deploy cannot lock every client out.
+
+## Contents
+
+- [Quickstart](#quickstart)
+- [Configuration](#configuration)
+- [The MqttLogin type](#the-mqttlogin-type)
+- [Installing under another group](#installing-under-another-group)
+- [Broker settings](#broker-settings)
+- [Status and metrics](#status-and-metrics)
+- [Security](#security)
+- [Building and testing](#building-and-testing)
+- [Extending](#extending)
+
+## Quickstart
+
+Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
+
+| What | Where |
+|---|---|
+| The image (holds only `/bifromq-k8s.jar`; `linux/amd64`, `linux/arm64`) | `ghcr.io/mcurcio/bifromq-k8s:<version>`, the version without the `v` (`1.0.0`) |
+| The type definition (a CustomResourceDefinition) | release asset `mqttlogin-crd.yaml` |
+| The jar, and the checksums of both files | release assets `bifromq-k8s-<version>.jar`, `SHA256SUMS` |
+
+1. Install the type (once per cluster; the download URL takes the release tag, with the `v`):
+
+   ```bash
+   kubectl apply -f https://github.com/mcurcio/bifromq-k8s/releases/download/v<version>/mqttlogin-crd.yaml
+   ```
+
+2. Let the broker's service account read MqttLogin objects in its namespace:
+   [`examples/rbac.yaml`](examples/rbac.yaml) (get, list and watch on `mqttlogins`, nothing else).
+
+3. Add the plugin to the broker's pod and name its auth provider in the broker's config:
+   [`examples/pod-snippet.yaml`](examples/pod-snippet.yaml) mounts the plugin image as the
+   broker's `plugins` folder (an image volume, so the official `apache/bifromq` image runs
+   unmodified), and [`examples/bifromq-standalone.yml`](examples/bifromq-standalone.yml) is the
+   broker config. Outside Kubernetes image volumes, copy the jar from the release into the
+   broker's `plugins` folder instead.
+
+4. Create a login from [`examples/mqttlogin.yaml`](examples/mqttlogin.yaml) with a new random
+   password. The example's own password, `change-me`, is published with its hash: never apply
+   the file as it stands.
+
+   ```bash
+   password=$(openssl rand -hex 32)   # 256 random bits (see Security)
+   sha=$(printf %s "$password" | sha256sum | cut -d' ' -f1)
+   fingerprint=$(printf %s "sensor-1:$sha" | sha256sum | cut -d' ' -f1)
+   sed -e "s/^  passwordSha256: .*/  passwordSha256: $sha/" \
+       -e "s/^  fingerprint: .*/  fingerprint: $fingerprint/" examples/mqttlogin.yaml | kubectl apply -f -
+   mosquitto_pub -h <broker> -i sensor-1 -u sensor-1 -P "$password" -t example/sensors/sensor-1/state -m on
+   ```
+
+The broker refuses every login until the plugin's first full read is done; `/ready` (below) says
+when it is.
+
+## Configuration
+
+The plugin reads environment variables of the broker's container. Every key has a working
+default; a bad value stops the plugin at start with an error that names the key.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `MQTTLOGIN_API_GROUP` | `mqtt.mcurcio.github.io` | The API group of the MqttLogin type the plugin watches. Must match the installed type ([another group](#installing-under-another-group)). |
+| `MQTTLOGIN_NAMESPACE` | the pod's own namespace (the service account's `namespace` file) | The namespace whose MqttLogin objects are the logins. Outside a pod, with no such file, it must be set. |
+| `MQTTLOGIN_TENANT_ID` | `default` | The BifroMQ tenant every accepted login gets. |
+| `MQTTLOGIN_STATUS_PORT` | `9180` | The port of `/ready` and `/metrics` (1-65535). |
+
+The Kubernetes client is configured the standard way (fabric8's auto-configuration): the pod's
+service account in a cluster, else `KUBECONFIG` or `~/.kube/config`.
+
+## The MqttLogin type
+
+[`deploy/mqttlogin-crd.yaml`](deploy/mqttlogin-crd.yaml) is the type's one definition; each
+release attaches it unchanged. Group `mqtt.mcurcio.github.io` (configurable), version `v1`,
+namespaced, kind `MqttLogin` (`kubectl get mqttlogins` shows each login's client id).
+
+| Field | Required | Meaning |
+|---|---|---|
+| `spec.clientId` | yes | The login's client id and username (1-128 characters, no `+` or `#`). The object's name is only a key. |
+| `spec.passwordSha256` | yes | Lowercase hex SHA-256 of the password (UTF-8). |
+| `spec.fingerprint` | yes | 64 lowercase hex digits that change whenever the password or client id changes. A session stamped with another fingerprint is ended. |
+| `spec.owns` | no | Trees (at most 64) the login may send and listen to anywhere inside. |
+| `spec.reads` | no | Trees (at most 64) the login may listen to anywhere inside. |
+| `spec.commands` | no | Per tree (at most 64), the command topics (1-64 MQTT filters, each inside its tree) the login may send to. |
+| `spec.contributes` | no | Shared trees (at most 16) the login may send anywhere inside except the tree's `statusTopic`, which it may listen to. |
+
+A **tree** is a topic prefix without wildcards or `$` (at most 256 characters); a topic or filter
+is inside a tree when it is the tree or continues it after a `/`. A missing rights list gives no
+rights of that kind, and nothing starting with `$` (`$share`, `$SYS`) is ever granted. The API
+server enforces the type's rules (including "every command topic lies inside its tree" and "the
+status topic lies inside its tree"); the plugin applies them again and gives an object that
+breaks one, or one that claims a client id another object claims, no rights at all.
+
+## Installing under another group
+
+The group appears in exactly two fields of the type definition: `spec.group` and
+`metadata.name` (`mqttlogins.<group>`). Rewrite both, and set `MQTTLOGIN_API_GROUP` to the same
+group (and use it in the Role and the objects' `apiVersion`).
+
+With [yq](https://github.com/mikefarah/yq) v4:
+
+```bash
+yq '.spec.group = "mqtt.example.com" | .metadata.name = "mqttlogins." + .spec.group' mqttlogin-crd.yaml | kubectl apply -f -
+```
+
+With kustomize (`kubectl apply -k <dir>`), a JSON 6902 patch:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - mqttlogin-crd.yaml
+patches:
+  - target:
+      kind: CustomResourceDefinition
+      name: mqttlogins.mqtt.mcurcio.github.io
+    patch: |-
+      - op: replace
+        path: /spec/group
+        value: mqtt.example.com
+      - op: replace
+        path: /metadata/name
+        value: mqttlogins.mqtt.example.com
+```
+
+The live test installs the type this way, under `mqtt.example.com`, on every run.
+
+## Broker settings
+
+The plugin sets none of the broker's settings; these go in the broker's own config:
+
+| Setting | Where | Value |
+|---|---|---|
+| `authProviderFQN` | `conf/standalone.yml` | `io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider` |
+| The client balancer | none | The broker loads `io.github.mcurcio.bifromq.k8s.MqttLoginClientBalancer` from the plugins folder by itself. It uses the first client balancer it finds, so install no other plugin that provides one. |
+| `-Dclient_redirect_check_interval_seconds` | JVM option (`EXTRA_JVM_OPTS`) | How often, in seconds, the broker asks the client balancer about each open connection: the most a rotation or removal waits to end a session. The broker's default of 600 is slow; the example sets 10. |
+| `-DByPassPermCheckError=false` | JVM option (`EXTRA_JVM_OPTS`) | A permission check that fails denies instead of granting. |
+
+## Status and metrics
+
+The plugin serves, on `MQTTLOGIN_STATUS_PORT`:
+
+- `/ready`: 200 once the first full read is done (and still 200 while the table is stale, since
+  the broker keeps serving the last logins it read), 503 before. Use it as the broker's
+  readiness probe.
+- `/metrics`: Prometheus text format.
+
+| Metric | Meaning |
+|---|---|
+| `mqtt_login_auth_refusals_total{reason}` | Logins refused: `not_ready`, `no_credentials`, `client_id_mismatch`, `unknown_login`, `bad_password`, `error`. |
+| `mqtt_login_permission_refusals_total{action,reason}` | Permission checks denied, by action (`pub`, `sub`, `conn`) and reason (`unknown_login`, `rotated`, `not_granted`, `error`). |
+| `mqtt_login_disconnects_total{reason}` | Open connections told to close: `removed`, `rotated`. |
+| `mqtt_login_disconnect_check_errors_total` | Disconnect checks that failed (the connection is then kept). |
+| `mqtt_login_full_reads_total{result}` | Full reads of the objects: `success`, `failure`. |
+| `mqtt_login_first_read_done` | 1 once the first full read is done. |
+| `mqtt_login_table_confirmed` | 1 while the table follows the cluster (a full read, then a live watch); 0 while stale. |
+| `mqtt_login_table_age_seconds` | Seconds since a full read or a watch bookmark last confirmed the table. |
+| `mqtt_login_logins` | Logins in the table, held removals included. |
+| `mqtt_login_invalid_objects` | Objects that break the type's rules (they give no rights). |
+| `mqtt_login_conflicting_objects` | Objects claiming a client id another object claims (they give no rights). |
+| `mqtt_login_held_removals` | Logins whose removal is held by the mass-removal hold. A held login keeps its last rights until its object returns or the broker restarts; alert on it. |
+
+Every labelled series exists from the start at 0.
+
+## Security
+
+- **Writing MqttLogin objects is broker access.** Anyone who can create or update MqttLogin
+  objects in the watched namespace can make a login with any rights. Grant `create`, `update`,
+  `patch` and `delete` on `mqttlogins` only to whatever issues logins, and keep the type out of
+  broad roles (for example, do not add the aggregation labels that put it into the built-in
+  `edit` or `view` roles).
+- **The stored hash is unsalted SHA-256.** Anyone who can read the objects (`get`, `list` or
+  `watch` on `mqttlogins`) can test guesses against every hash offline, fast. Use only random
+  passwords with at least 128 bits of entropy (`openssl rand -hex 32` gives 256); never a chosen
+  word or a password used elsewhere. Read access is for the broker alone
+  ([`examples/rbac.yaml`](examples/rbac.yaml)).
+- The broker's service account needs only `get`, `list` and `watch` on `mqttlogins`; the plugin
+  never reads Secrets.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Building and testing
+
+Everything builds in Docker; no Java or Maven is needed on the host.
+
+```bash
+docker buildx build -t bifromq-k8s .  # the image; runs every unit test
+scripts/smoke.sh bifromq-k8s        # the image holds the jar and nothing else
+scripts/release-build.sh 0.0.0-dev  # the release assets, into dist/
+livetest/run.sh                     # the plugin in a real broker against k3s
+```
+
+The [live test](livetest/README.md) runs the official broker with the plugin against a real
+Kubernetes API server (k3s) and real MQTT clients, and checks logins, rights, rotation, removal
+and an API outage end to end. CI runs all four on every pull request.
+
+## Extending
+
+The code is split so the decisions are plain Java with no Kubernetes or broker types:
+
+- `core` (`io.github.mcurcio.bifromq.k8s.core`): `Settings`, `LoginValidator` (the
+  type's rules, applied again), `LoginTable` (the table, its staleness and the mass-removal
+  hold) and `TreeRule` (what a login may send and listen to).
+- `kube`: `LoginWatcher` (list and watch), `StatusServer` and `PluginMetrics`.
+- The extensions (`MqttLoginAuthProvider`, `MqttLoginClientBalancer`) only read the table.
+
+A change to the type changes `deploy/mqttlogin-crd.yaml` and `LoginValidator` together;
+`SchemaContractTest` fails when they disagree. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[Apache License 2.0](LICENSE).

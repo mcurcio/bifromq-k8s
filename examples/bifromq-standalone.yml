@@ -1,0 +1,19 @@
+# The broker settings the plugin needs, in BifroMQ's conf/standalone.yml. Only the auth provider
+# is named here: the broker picks up the plugin's client balancer on its own (it uses the first
+# client balancer it finds, so install no other plugin that provides one).
+#
+# Two more settings are JVM system properties, passed through the official start script's
+# EXTRA_JVM_OPTS (see pod-snippet.yaml):
+#   -Dclient_redirect_check_interval_seconds=10  how often the broker asks the plugin about each
+#                                                open connection (the broker's default is 600)
+#   -DByPassPermCheckError=false                 a failed permission check denies, never grants
+authProviderFQN: "io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider"
+
+mqttServiceConfig:
+  server:
+    tcpListener:
+      port: 1883
+
+# The broker refuses to start without a cluster environment name.
+clusterConfig:
+  env: "example"

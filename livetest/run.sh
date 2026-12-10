@@ -1,0 +1,491 @@
+#!/usr/bin/env bash
+# Live test of bifromq-k8s: the official BifroMQ image with the plugin image mounted as
+# its plugins folder, a real Kubernetes API server (k3s) holding the MqttLogin type and objects,
+# and real MQTT clients (mosquitto). Needs only Docker; CI runs it on every pull request. See
+# README.md for what each check proves and how to read the results.
+#
+# Usage: livetest/run.sh        (from anywhere)
+#   PLUGIN_IMAGE=<ref>  test that image instead of building one from this checkout
+#   LIVETEST_DIR=<dir>  where results and logs go (default: livetest/.work, gitignored)
+#   STATUS_PORT=<port>  host port for the plugin's status server (default 19180)
+#   KEEP=1              leave the containers running afterwards (remove with: run.sh clean)
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/.." && pwd)
+work=${LIVETEST_DIR:-$here/.work}
+status_port=${STATUS_PORT:-19180}
+
+# Pinned images: the broker release the plugin is built for; k3s stands in for a cluster's API.
+k3s_image=rancher/k3s:v1.36.7-k3s1@sha256:554a006738a9a290295ac4bcd3c14ec850e75da3bec7b112da4131d5f9ab202f
+broker_image=apache/bifromq:4.0.1-incubating@sha256:4f1e0f617d7666e4c218e8dfc9de4ca36fd6cd674c372017b5ec75e6b9fdfe95
+mqtt_image=eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9
+plugin_image=${PLUGIN_IMAGE:-bifromq-k8s:livetest}
+
+net=bifromq-livetest
+k3s=livetest-k3s
+broker=livetest-bifromq
+tools=livetest-mqtt
+namespace=livetest
+# The type is installed under a group other than the default, the way the README says, and the
+# plugin is told that group: this tests the configurable group end to end.
+default_group=mqtt.mcurcio.github.io
+group=mqtt.example.com
+# The broker JVM options under test, as the README's broker settings give them.
+check_interval=5
+extra_jvm_opts="-Dclient_redirect_check_interval_seconds=$check_interval -DByPassPermCheckError=false"
+heap_opts="-Xms256m -Xmx512m -XX:MaxDirectMemorySize=256m"
+# mosquitto_sub retries a lost connection after 1 s (libmosquitto's default reconnect delay).
+reconnect_delay=1
+# "Within about 5 s": the check interval plus 2 s for the watch event and the close.
+close_budget=$((check_interval + 2))
+
+passed=0
+failed=0
+results=$work/results.txt
+
+# ---------------------------------------------------------------- helpers
+
+log() { printf '%s\n' "$*" | tee -a "$results"; }
+evidence() { sed 's/^/      | /' | tee -a "$results"; }
+pass() { passed=$((passed + 1)); log "  PASS $*"; }
+fail() { failed=$((failed + 1)); log "  FAIL $*"; }
+# check <description> <command...>: one PASS or FAIL line.
+check() {
+  local what=$1
+  shift
+  if "$@"; then pass "$what"; else fail "$what"; fi
+}
+has() { grep -q -E -- "$2" <<<"$1"; }
+lacks() { ! grep -q -i -E -- "$2" <<<"$1"; }
+count() { grep -c -E -- "$2" <<<"$1" || true; }
+hms() { python3 -c 'import sys, time; print(time.strftime("%H:%M:%S", time.gmtime(float(sys.argv[1]))))' "$1"; }
+
+kc() { docker exec -i "$k3s" kubectl "$@"; }
+mq() { docker exec "$tools" "$@"; }
+now() { python3 -c 'import time; print(f"{time.time():.3f}")'; }
+secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
+le() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a <= b) }'; }
+
+sha256() {
+  if command -v sha256sum >/dev/null; then
+    printf %s "$1" | sha256sum | cut -d' ' -f1
+  else
+    printf %s "$1" | shasum -a 256 | cut -d' ' -f1
+  fi
+}
+
+# Every login's password is pw-<client id>-<generation>; a rotation bumps the generation.
+password() { printf 'pw-%s-%s' "$1" "${2:-1}"; }
+
+# login_json <client id> <generation> <owns JSON list> <reads JSON list>: one MqttLogin object.
+# The fingerprint is a digest of the check value, so a new password means a new fingerprint.
+login_json() {
+  local check
+  check=$(sha256 "$(password "$1" "$2")")
+  printf '{"apiVersion":"%s/v1","kind":"MqttLogin",' "$group"
+  printf '"metadata":{"name":"%s","namespace":"%s"},' "$1" "$namespace"
+  printf '"spec":{"clientId":"%s","passwordSha256":"%s","fingerprint":"%s","owns":%s,"reads":%s}}' \
+    "$1" "$check" "$(sha256 "$check")" "$3" "$4"
+}
+create_login() { login_json "$@" | kc create -f - >/dev/null; }
+replace_login() { login_json "$@" | kc replace -f - >/dev/null; }
+
+# wait_until <seconds> <command...>: retries once a second.
+wait_until() {
+  local limit=$1 i
+  shift
+  for ((i = 0; i < limit; i++)); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+metric() { curl -fsS "http://127.0.0.1:$status_port/metrics" | awk -v m="$1" '$1 == m { print $2 }'; }
+metric_is() { [ "$(metric "$1")" = "$2" ]; }
+ready_code() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$status_port/ready" || true; }
+is_ready() { [ "$(ready_code)" = 200 ]; }
+
+# sub <container suffix> <client id> <3|5> <topic...> [-- extra mosquitto_sub args]: a long-lived
+# subscriber in its own container. -t gives it a terminal, so its debug lines are written (and
+# time-stamped by docker logs -t) as they happen.
+sub() {
+  local name=$1 id=$2 version=$3
+  shift 3
+  local args=() topics=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do topics+=(-t "$1"); shift; done
+  if [ $# -gt 0 ]; then
+    shift
+    args=("$@")
+  fi
+  if [ "$version" = 3 ]; then version=mqttv311; fi
+  docker run -d -t --name "livetest-sub-$name" --network "$net" "$mqtt_image" \
+    mosquitto_sub -d -v -V "$version" -h "$broker" -i "$id" -u "$id" -P "$(password "$id")" \
+    "${topics[@]}" ${args[@]+"${args[@]}"} >/dev/null
+}
+sub_logs() { docker logs -t "livetest-sub-$1" 2>&1; }
+subscribed() { sub_logs "$1" | grep -q -E 'Subscribed \(mid: 1\): 0'; }
+running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
+stopped() { ! running "$1"; }
+
+# log_time <container> <regex> [occurrence]: epoch seconds of the n-th matching docker log line.
+log_time() {
+  docker logs -t "$1" 2>&1 | python3 -c '
+import datetime, re, sys
+pattern, want = re.compile(sys.argv[1]), int(sys.argv[2])
+for line in sys.stdin:
+    stamp, _, rest = line.partition(" ")
+    if pattern.search(rest):
+        want -= 1
+        if want == 0:
+            whole, _, frac = stamp.rstrip("Z").partition(".")
+            at = datetime.datetime.fromisoformat(whole).replace(tzinfo=datetime.timezone.utc)
+            print("%.3f" % (at.timestamp() + float("0." + (frac or "0"))))
+            break
+' "$2" "${3:-1}"
+}
+
+# One connect-and-go client; prints its debug output and returns its exit status.
+pub() { mq mosquitto_pub -d -h "$broker" "$@" 2>&1; }
+
+clean() {
+  local c
+  for c in $(docker ps -aq --filter "name=^livetest-"); do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  docker network rm "$net" >/dev/null 2>&1 || true
+}
+
+save_logs() {
+  mkdir -p "$work/logs"
+  docker exec "$broker" sh -c 'cat logs/info.log' >"$work/logs/broker-info.log" 2>/dev/null || true
+  docker exec "$broker" sh -c 'cat logs/plugin.log logs/warn.log logs/error.log' \
+    >"$work/logs/broker-plugin-warn-error.log" 2>/dev/null || true
+  curl -fsS "http://127.0.0.1:$status_port/metrics" >"$work/logs/metrics.txt" 2>/dev/null || true
+  local c
+  for c in $(docker ps -a --format '{{.Names}}' --filter 'name=^livetest-sub-'); do
+    docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true
+  done
+}
+
+finish() {
+  local status=$?
+  save_logs
+  if [ "${KEEP:-}" != 1 ]; then
+    clean
+    # The service-account token: never left behind, so the work folder holds only results and logs.
+    rm -rf "$work/sa"
+  fi
+  log ""
+  log "passed=$passed failed=$failed (results: $results, logs: $work/logs)"
+  if [ "$failed" -gt 0 ] || [ "$status" -ne 0 ]; then exit 1; fi
+}
+
+if [ "${1:-}" = clean ]; then
+  clean
+  exit 0
+fi
+
+# ---------------------------------------------------------------- setup
+
+mkdir -p "$work/sa" "$work/crd"
+: >"$results"
+clean
+trap finish EXIT
+
+log "== setup"
+server=$(docker version --format '{{.Server.Version}}')
+if [ "${server%%.*}" -lt 28 ]; then
+  log "Docker Engine $server: image mounts (--mount type=image) need 28 or later"
+  exit 1
+fi
+if [ -z "${PLUGIN_IMAGE:-}" ]; then
+  log "building $plugin_image from $repo (runs the plugin's unit tests)"
+  docker buildx build -q --load -t "$plugin_image" "$repo" >/dev/null
+fi
+docker pull -q "$k3s_image" >/dev/null
+docker pull -q "$broker_image" >/dev/null
+docker pull -q "$mqtt_image" >/dev/null
+docker network create "$net" >/dev/null
+
+# The type, regrouped with the README's kustomize patch ("Installing under another group").
+cp "$repo/deploy/mqttlogin-crd.yaml" "$work/crd/mqttlogin-crd.yaml"
+cat >"$work/crd/kustomization.yaml" <<KUSTOMIZATION
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - mqttlogin-crd.yaml
+patches:
+  - target:
+      kind: CustomResourceDefinition
+      name: mqttlogins.$default_group
+    patch: |-
+      - op: replace
+        path: /spec/group
+        value: $group
+      - op: replace
+        path: /metadata/name
+        value: mqttlogins.$group
+KUSTOMIZATION
+
+docker run -d --name "$k3s" --hostname k3s --network "$net" --privileged \
+  -v "$work/crd:/livetest-crd:ro" \
+  --tmpfs /run --tmpfs /var/run "$k3s_image" server --tls-san k3s \
+  --disable traefik,servicelb,metrics-server,local-storage,coredns >/dev/null
+wait_until 120 kc get --raw /readyz || { log "the API server never became ready"; exit 1; }
+log "API server: $(kc version 2>/dev/null | grep Server)"
+
+kc apply -k /livetest-crd >/dev/null
+kc wait --for=condition=Established "crd/mqttlogins.$group" --timeout=60s >/dev/null
+log "type installed as: $(kc get crd -o name | grep mqttlogins | tr '\n' ' ')"
+kc create namespace "$namespace" >/dev/null
+# The broker's service account may only read the type (examples/rbac.yaml), never Secrets.
+kc -n "$namespace" create serviceaccount bifromq >/dev/null
+# examples/rbac.yaml and examples/mqttlogin.yaml, moved to this run's group and namespace.
+example() { sed -e "s/$default_group/$group/g" -e "s/namespace: mqtt\$/namespace: $namespace/" "$repo/examples/$1"; }
+example rbac.yaml | kc apply -f - >/dev/null
+as_broker="--as=system:serviceaccount:$namespace:bifromq"
+log "service account may watch mqttlogins: $(kc auth can-i watch "mqttlogins.$group" -n "$namespace" "$as_broker" || true)"
+log "service account may list secrets: $(kc auth can-i list secrets -n "$namespace" "$as_broker" || true)"
+
+# What Kubernetes mounts in a pod: the token, the API server's CA and the pod's namespace.
+kc -n "$namespace" create token bifromq --duration=2h >"$work/sa/token"
+docker exec "$k3s" cat /var/lib/rancher/k3s/server/tls/server-ca.crt >"$work/sa/ca.crt"
+printf %s "$namespace" >"$work/sa/namespace"
+
+create_login canary 1 '["canary"]' '[]'
+create_login reader 1 '[]' '["w1","w2"]'
+create_login writer 1 '["w1"]' '[]'
+for id in rot3 rot5 del3 del5; do create_login "$id" 1 "[\"$id\"]" '[]'; done
+create_login monitor 1 '[]' '["rot3","rot5","del3","del5"]'
+log "logins: $(kc -n "$namespace" get mqttlogins -o name | tr '\n' ' ')"
+
+docker run -d --name "$tools" --network "$net" --entrypoint sleep "$mqtt_image" infinity >/dev/null
+docker run -d --name "$broker" --hostname bifromq --network "$net" \
+  -p "127.0.0.1:$status_port:9180" \
+  --mount "type=image,source=$plugin_image,target=/home/bifromq/plugins" \
+  -v "$here/standalone.yml:/home/bifromq/conf/standalone.yml:ro" \
+  -v "$work/sa:/var/run/secrets/kubernetes.io/serviceaccount:ro" \
+  -e KUBERNETES_SERVICE_HOST=k3s -e KUBERNETES_SERVICE_PORT=6443 \
+  -e MQTTLOGIN_API_GROUP="$group" \
+  -e EXTRA_JVM_OPTS="$extra_jvm_opts" -e JVM_HEAP_OPTS="$heap_opts" \
+  "$broker_image" >/dev/null
+started=$(now)
+wait_until 120 is_ready || { log "the plugin never became ready"; exit 1; }
+log "plugin /ready answered 200 after $(secs "$started" "$(now)") s"
+canary_ok() { pub -V mqttv311 -i canary -u canary -P "$(password canary)" -t canary/up -m up; }
+wait_until 120 canary_ok || { log "the broker never accepted the canary's login"; exit 1; }
+log "first accepted login after $(secs "$started" "$(now)") s (broker warm-up)"
+broker_started=$(docker inspect -f '{{.State.StartedAt}}' "$broker")
+
+# ---------------------------------------------------------------- 1. the plugin loads
+
+log ""
+log "== 1. the plugin loads, and the demo plugin is not used"
+plugins=$(docker exec "$broker" ls /home/bifromq/plugins)
+loaded=$(docker exec "$broker" sh -c 'grep -h -E "Loaded plugin|Auth provider plugin type|Client balancer loaded|demo" logs/info.log logs/plugin.log' || true)
+printf 'plugins folder: %s\n%s\n' "$plugins" "$loaded" | evidence
+check "the plugins folder holds only the plugin jar (the image's demo jar is hidden)" \
+  test "$plugins" = bifromq-k8s.jar
+check "exactly one plugin loaded" test "$(count "$loaded" 'Loaded plugin:')" = 1
+check "the plugin loaded is bifromq-k8s" has "$loaded" 'Loaded plugin: bifromq-k8s@'
+check "the auth provider is MqttLoginAuthProvider" \
+  has "$loaded" 'Auth provider plugin type: io\.github\.mcurcio\.bifromq\.k8s\.MqttLoginAuthProvider'
+check "the client balancer is MqttLoginClientBalancer" \
+  has "$loaded" 'Client balancer loaded: io\.github\.mcurcio\.bifromq\.k8s\.MqttLoginClientBalancer'
+check "nothing from the demo plugin is named" lacks "$loaded" demo
+check "the type is installed only under the configured group $group" \
+  test "$(kc get crd -o name | grep -c mqttlogins)" = 1
+check "the first full read went through the service account" metric_is mqtt_login_full_reads_total'{result="success"}' 1.0
+check "the table holds the 8 logins" metric_is mqtt_login_logins 8.0
+
+# ---------------------------------------------------------------- 5. JVM options
+
+log ""
+log "== 5. the JVM options set through the official start script reach the JVM"
+cmdline=$(docker exec "$broker" sh -c 'tr "\0" " " </proc/1/cmdline')
+props=$(docker exec "$broker" sh -c 'grep -h -E "BifroMQSysProp: client_redirect_check_interval_seconds|Setting: ByPassPermCheckError" logs/info.log' || true)
+printf 'pid 1: %s\n%s\n' "$cmdline" "$props" | evidence
+for opt in $extra_jvm_opts $heap_opts; do
+  check "the JVM command line holds $opt" has "$cmdline" " $opt( |$)"
+done
+check "the broker read client_redirect_check_interval_seconds=$check_interval" \
+  has "$props" "BifroMQSysProp: client_redirect_check_interval_seconds=$check_interval"
+check "the broker's grant-on-error setting is off" has "$props" 'Setting: ByPassPermCheckError=false'
+
+# ---------------------------------------------------------------- 2. logins and rights
+
+log ""
+log "== 2. logins and rights"
+out=$(pub -V mqttv311 -i canary -u canary -P "$(password canary)" -t canary/x -m hi) || true
+check "MQTT 3.1.1, right password: accepted" has "$out" 'received CONNACK \(0\)'
+out=$(pub -V 5 -i canary -u canary -P "$(password canary)" -t canary/x -m hi) || true
+check "MQTT 5, right password: accepted" has "$out" 'received CONNACK \(0\)'
+t0=$(now)
+out=$(pub -V mqttv311 -i canary -u canary -P wrong -t canary/x -m hi) || true
+log "  observed (not a check): the refusal took $(secs "$t0" "$(now)") s, docker exec included"
+evidence <<<"$out"
+check "MQTT 3.1.1, wrong password: refused, bad user name or password (4)" has "$out" 'received CONNACK \(4\)'
+out=$(pub -V 5 -i canary -u canary -P wrong -t canary/x -m hi) || true
+check "MQTT 5, wrong password: refused, bad user name or password (134)" has "$out" 'received CONNACK \(134\)'
+out=$(pub -V mqttv311 -i writer -u canary -P "$(password canary)" -t canary/x -m hi) || true
+check "client id other than the user name: refused, not authorized (5)" has "$out" 'received CONNACK \(5\)'
+
+out=$(pub -V 5 -q 1 -i canary -u canary -P "$(password canary)" -t w1/x -m hi) || true
+evidence <<<"$out"
+check "MQTT 5, publish outside the login's trees: refused, not authorized (PUBACK 135)" \
+  has "$out" 'received PUBACK \(Mid: 1, RC:135\)'
+out=$(pub -V mqttv311 -q 1 -i canary -u canary -P "$(password canary)" -t w1/x -m hi) || true
+evidence <<<"$out"
+check "MQTT 3.1.1, publish outside the login's trees: the broker closes the connection" \
+  has "$out" 'connection was lost'
+
+sub reader-w1 reader 3 'w1/#' -- -C 1 -W 15
+wait_until 10 subscribed reader-w1
+out=$(pub -V mqttv311 -q 1 -i writer -u writer -P "$(password writer)" -t w1/a -m granted-read) || true
+wait_until 10 stopped livetest-sub-reader-w1 || true
+sub_logs reader-w1 | evidence
+check "a granted read arrives (writer owns w1, reader reads w1)" \
+  has "$(sub_logs reader-w1)" 'w1/a granted-read'
+
+for version in 3 5; do
+  if [ "$version" = 3 ]; then protocol=mqttv311; else protocol=5; fi
+  # shellcheck disable=SC2016 # '$SYS/#' is a topic, not an expansion.
+  out=$(mq mosquitto_sub -d -h "$broker" -V "$protocol" \
+    -i reader -u reader -P "$(password reader)" -t '#' -t '$SYS/#' -t 'w1x/#' -W 3 2>&1) || true
+  evidence <<<"$out"
+  check "MQTT $version, listening on #, \$SYS/# and the sibling prefix w1x/# is refused" \
+    has "$out" '^Subscribed \(mid: 1\): (128|135), (128|135), (128|135)$'
+done
+
+# The type's own rules hold at the API server: a command topic outside its tree is refused there,
+# before the plugin ever sees the object.
+outside=$(login_json outside 1 '["outside"]' '[]' |
+  python3 -c 'import json, sys; o = json.load(sys.stdin); o["spec"]["commands"] = [{"tree": "outside", "topics": ["elsewhere/set"]}]; print(json.dumps(o))')
+out=$(kc create -f - <<<"$outside" 2>&1) || true
+evidence <<<"$out"
+check "the API server refuses a command topic outside its tree (the CEL rule is live)" \
+  has "$out" 'every command topic lies inside its tree'
+check "the refused object was not stored" \
+  bash -c "! docker exec $k3s kubectl -n $namespace get mqttlogin outside >/dev/null 2>&1"
+inside=$(login_json inside 1 '["inside"]' '[]' |
+  python3 -c 'import json, sys; o = json.load(sys.stdin); o["spec"]["commands"] = [{"tree": "inside", "topics": ["inside/+/set"]}]; print(json.dumps(o))')
+# A server-side dry run: validated in full, never stored, so the table and its counts stay as they are.
+out=$(kc create --dry-run=server -f - <<<"$inside" 2>&1) || true
+evidence <<<"$out"
+check "the API server accepts a command topic inside its tree" has "$out" 'created \(server dry run\)'
+
+out=$(example mqttlogin.yaml | kc create --dry-run=server -f - 2>&1) || true
+evidence <<<"$out"
+check "the example login (examples/mqttlogin.yaml) is valid" has "$out" 'created \(server dry run\)'
+
+# ---------------------------------------------------------------- 4. rights change live
+
+log ""
+log "== 4. a rights change applies without a reconnect"
+# A writer that stays connected and publishes each line appended to /tmp/lines to w2/x (QoS 1).
+docker run -d -t --name livetest-sub-writer --network "$net" --entrypoint sh "$mqtt_image" -c \
+  "touch /tmp/lines; tail -f /tmp/lines | mosquitto_pub -d -V 5 -q 1 -h $broker -i writer -u writer -P $(password writer) -t w2/x -l" >/dev/null
+sub reader-w2 reader 5 'w2/#'
+wait_until 10 subscribed reader-w2
+writer_says() { docker exec livetest-sub-writer sh -c "echo $1 >>/tmp/lines"; }
+wait_until 10 bash -c "docker logs livetest-sub-writer 2>&1 | grep -q 'CONNACK (0)'"
+writer_says m1-before-grant
+sleep 2
+replace_login writer 1 '["w1","w2"]' '[]'
+sleep 2
+writer_says m2-after-grant
+sleep 2
+replace_login reader 1 '[]' '["w1"]'
+sleep 2
+writer_says m3-after-read-revoked
+sleep 3
+{ echo "writer:"; docker logs -t livetest-sub-writer 2>&1; echo "reader:"; sub_logs reader-w2; } | evidence
+wlog=$(docker logs livetest-sub-writer 2>&1)
+rlog=$(sub_logs reader-w2)
+check "before the grant, the writer's publish to w2 is refused (PUBACK 135)" has "$wlog" 'PUBACK \(Mid: 1, RC:135\)'
+check "after the grant, the same connection's publish to w2 is accepted (PUBACK 0)" has "$wlog" 'PUBACK \(Mid: 2, RC:0\)'
+check "the reader receives the message sent after the grant" has "$rlog" 'w2/x m2-after-grant'
+check "after the reader loses w2, the message is not delivered to it" lacks "$rlog" m3-after
+check "the writer never reconnected" test "$(count "$wlog" 'sending CONNECT')" = 1
+check "the reader never reconnected" test "$(count "$rlog" 'sending CONNECT')" = 1
+check "neither was disconnected by the check" \
+  test "$(metric 'mqtt_login_disconnects_total{reason="rotated"}')" = 0.0
+replace_login reader 1 '[]' '["w1","w2"]'
+
+# ---------------------------------------------------------------- 3. rotation and removal
+
+log ""
+log "== 3. rotation and removal close open MQTT 3.1.1 and MQTT 5 connections"
+sub monitor monitor 5 rot3/will rot5/will del3/will del5/will
+for id in rot3 del3; do sub "$id" "$id" 3 "$id/#" -- --will-topic "$id/will" --will-payload "will-of-$id"; done
+for id in rot5 del5; do sub "$id" "$id" 5 "$id/#" -- --will-topic "$id/will" --will-payload "will-of-$id"; done
+for name in monitor rot3 rot5 del3 del5; do wait_until 10 subscribed "$name"; done
+sleep 3
+
+# close_seconds <id> <3|5> <change time>: seconds from the object change to the close.
+close_seconds() {
+  local at
+  if [ "$2" = 5 ]; then
+    at=$(log_time "livetest-sub-$1" 'Received DISCONNECT')
+  else
+    # MQTT 3.1.1 has no server DISCONNECT: the close is one reconnect delay before the retry.
+    at=$(log_time "livetest-sub-$1" 'sending CONNECT' 2)
+    if [ -n "$at" ]; then at=$(awk -v a="$at" -v d="$reconnect_delay" 'BEGIN { printf "%.3f", a - d }'); fi
+  fi
+  if [ -n "$at" ]; then secs "$3" "$at"; fi
+}
+
+# exercise <what> <id3> <id5> <command that changes both>
+exercise() {
+  local what=$1 id3=$2 id5=$3
+  shift 3
+  local t0
+  t0=$(now)
+  "$@"
+  wait_until 30 stopped "livetest-sub-$id3" || true
+  wait_until 30 stopped "livetest-sub-$id5" || true
+  { echo "$what at $(hms "$t0") UTC"; sub_logs "$id3"; sub_logs "$id5"; } | evidence
+  local s3 s5
+  s3=$(close_seconds "$id3" 3 "$t0")
+  s5=$(close_seconds "$id5" 5 "$t0")
+  log "  measured: MQTT 3.1.1 closed ${s3:-never} s after the change, MQTT 5 ${s5:-never} s"
+  check "$what: the MQTT 3.1.1 connection is closed within $close_budget s" le "${s3:-999}" "$close_budget"
+  check "$what: the MQTT 5 connection is closed within $close_budget s (DISCONNECT 156, use another server)" \
+    le "${s5:-999}" "$close_budget"
+  check "$what: the MQTT 3.1.1 client's retry with the old password is refused (4)" \
+    has "$(sub_logs "$id3")" 'CONNACK \(4\)'
+  check "$what: the MQTT 5 client's retry with the old password is refused (134)" \
+    has "$(sub_logs "$id5")" 'CONNACK \(134\)'
+}
+rotate() { for id in rot3 rot5; do replace_login "$id" 2 "[\"$id\"]" '[]'; done; }
+remove() { kc -n "$namespace" delete mqttlogin del3 del5 >/dev/null; }
+exercise "rotation (new password and fingerprint)" rot3 rot5 rotate
+exercise "removal (object deleted)" del3 del5 remove
+check "two disconnects counted as rotated" metric_is 'mqtt_login_disconnects_total{reason="rotated"}' 2.0
+check "two disconnects counted as removed" metric_is 'mqtt_login_disconnects_total{reason="removed"}' 2.0
+check "no removal was held (2 of 8 is under the hold threshold of 4)" metric_is mqtt_login_held_removals 0.0
+check "the broker was not restarted" \
+  test "$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$broker")" = "$broker_started 0"
+check "the disconnect check never failed" metric_is mqtt_login_disconnect_check_errors_total 0.0
+sleep 2
+wills=$(sub_logs monitor | grep -E '/will ' | awk '{ print $3 }' | tr '\n' ' ' || true)
+log "  observed (not a check): wills the monitor received on these forced closes: ${wills:-none}"
+
+# ---------------------------------------------------------------- 6. the API server goes away
+
+log ""
+log "== 6. the cluster API goes away and comes back (a cut watch)"
+# The monitor's connection has been open since part 3; it must outlive the outage untouched.
+docker stop -t 2 "$k3s" >/dev/null
+wait_until 30 metric_is mqtt_login_table_confirmed 0.0 || true
+check "the cut watch makes the table stale" metric_is mqtt_login_table_confirmed 0.0
+check "the table is kept, not emptied (6 logins)" metric_is mqtt_login_logins 6.0
+check "/ready stays 200 while stale" is_ready
+check "a login is still accepted while stale" canary_ok
+sleep $((check_interval * 2 + 1))
+check "an open connection survives two check intervals while stale" running livetest-sub-monitor
+docker start "$k3s" >/dev/null
+wait_until 90 metric_is mqtt_login_table_confirmed 1.0 || true
+check "after the API returns the table is confirmed again" metric_is mqtt_login_table_confirmed 1.0
+check "the open connection was never closed" test "$(count "$(sub_logs monitor)" 'sending CONNECT')" = 1
+curl -fsS "http://127.0.0.1:$status_port/metrics" | grep -E '^mqtt_login_(full_reads|table|logins|disconnect)' | evidence

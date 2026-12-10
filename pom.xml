@@ -1,0 +1,280 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  bifromq-k8s: one shaded pf4j jar (target/bifromq-k8s.jar) holding two
+  BifroMQ extensions over one watched table of MqttLogin objects. Built and tested inside the
+  multi-stage Dockerfile beside this file (no host toolchain needed); the type definition the tests
+  read is deploy/mqttlogin-crd.yaml.
+
+  The version is never committed: a build is handed it as -Drevision=<version> (the Dockerfile's
+  VERSION build argument); without one it is 0.0.0-SNAPSHOT.
+
+  Every version is pinned exactly. The BifroMQ plugin API, pf4j and slf4j are `provided`: the
+  broker supplies them (its class loader sends org.apache.bifromq.plugin., org.apache.bifromq.type.,
+  com.google.protobuf. and io.micrometer.core. to the parent, and pf4j sends org.pf4j. there).
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>io.github.mcurcio</groupId>
+  <artifactId>bifromq-k8s</artifactId>
+  <version>${revision}</version>
+  <packaging>jar</packaging>
+
+  <name>bifromq-k8s</name>
+  <description>A BifroMQ plugin that keeps MQTT logins and topic rights in Kubernetes MqttLogin objects.</description>
+  <url>https://github.com/mcurcio/bifromq-k8s</url>
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0</url>
+    </license>
+  </licenses>
+  <developers>
+    <developer>
+      <id>mcurcio</id>
+      <name>Matt Curcio</name>
+    </developer>
+  </developers>
+  <scm>
+    <url>https://github.com/mcurcio/bifromq-k8s</url>
+  </scm>
+
+  <properties>
+    <revision>0.0.0-SNAPSHOT</revision>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+    <!-- The newest plugin API on Maven Central; the 4.0.1 broker's API classes are
+         signature-identical (checked with javap). The live test runs the 4.0.1 broker. -->
+    <bifromq.version>4.0.0-incubating</bifromq.version>
+    <!-- pf4j and slf4j: the versions the 4.0.1 broker ships (bifromq-parent 4.0.1-incubating). -->
+    <pf4j.version>3.16.1</pf4j.version>
+    <slf4j.version>2.0.20</slf4j.version>
+    <fabric8.version>8.0.0</fabric8.version>
+    <prometheus.version>1.10.0</prometheus.version>
+    <junit.version>6.1.3</junit.version>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.junit</groupId>
+        <artifactId>junit-bom</artifactId>
+        <version>${junit.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <!-- The broker's plugin API (provided by the broker). -->
+    <dependency>
+      <groupId>org.apache.bifromq</groupId>
+      <artifactId>bifromq-plugin-main</artifactId>
+      <version>${bifromq.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.bifromq</groupId>
+      <artifactId>bifromq-plugin-context</artifactId>
+      <version>${bifromq.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.bifromq</groupId>
+      <artifactId>bifromq-plugin-auth-provider</artifactId>
+      <version>${bifromq.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.bifromq</groupId>
+      <artifactId>bifromq-plugin-client-balancer</artifactId>
+      <version>${bifromq.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.pf4j</groupId>
+      <artifactId>pf4j</artifactId>
+      <version>${pf4j.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <!-- Declared provided so the shaded jar never carries it: logging resolves to the broker's
+         log4j binding. -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+      <version>${slf4j.version}</version>
+      <scope>provided</scope>
+    </dependency>
+
+    <!-- The Kubernetes client on the JDK HTTP client: no okhttp, no vert.x, no netty. -->
+    <dependency>
+      <groupId>io.fabric8</groupId>
+      <artifactId>kubernetes-client</artifactId>
+      <version>${fabric8.version}</version>
+      <exclusions>
+        <exclusion>
+          <groupId>io.fabric8</groupId>
+          <artifactId>kubernetes-httpclient-vertx-5</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>io.fabric8</groupId>
+      <artifactId>kubernetes-httpclient-jdk</artifactId>
+      <version>${fabric8.version}</version>
+    </dependency>
+
+    <!-- Metrics: the Prometheus Java client and its text format, shaded. -->
+    <dependency>
+      <groupId>io.prometheus</groupId>
+      <artifactId>prometheus-metrics-core</artifactId>
+      <version>${prometheus.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.prometheus</groupId>
+      <artifactId>prometheus-metrics-exposition-textformats</artifactId>
+      <version>${prometheus.version}</version>
+    </dependency>
+
+    <!-- Tests -->
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.fabric8</groupId>
+      <artifactId>kubernetes-server-mock</artifactId>
+      <version>${fabric8.version}</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>bifromq-k8s</finalName>
+    <testResources>
+      <!-- The type definition (the one each release attaches), read by SchemaContractTest. -->
+      <testResource>
+        <directory>${project.basedir}/deploy</directory>
+        <includes>
+          <include>mqttlogin-crd.yaml</include>
+        </includes>
+      </testResource>
+    </testResources>
+
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-clean-plugin</artifactId>
+        <version>3.5.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-resources-plugin</artifactId>
+        <version>3.5.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.16.0</version>
+        <configuration>
+          <compilerArgs>
+            <arg>-Xlint:all,-processing</arg>
+          </compilerArgs>
+          <!-- pf4j's processor writes META-INF/extensions.idx from the @Extension classes. -->
+          <annotationProcessorPaths>
+            <path>
+              <groupId>org.pf4j</groupId>
+              <artifactId>pf4j</artifactId>
+              <version>${pf4j.version}</version>
+            </path>
+          </annotationProcessorPaths>
+          <annotationProcessors>
+            <annotationProcessor>org.pf4j.processor.ExtensionAnnotationProcessor</annotationProcessor>
+          </annotationProcessors>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.6.1</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>3.5.1</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-install-plugin</artifactId>
+        <version>3.2.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-deploy-plugin</artifactId>
+        <version>3.2.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.6.2</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+            <configuration>
+              <shadedArtifactAttached>false</shadedArtifactAttached>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <artifactSet>
+                <!-- Supplied by the broker or not needed; `provided` already keeps the first
+                     four out, this is the backstop. -->
+                <excludes>
+                  <exclude>org.slf4j:*</exclude>
+                  <exclude>org.pf4j:*</exclude>
+                  <exclude>org.apache.bifromq:*</exclude>
+                  <exclude>com.google.protobuf:*</exclude>
+                  <exclude>io.micrometer:*</exclude>
+                  <exclude>io.netty:*</exclude>
+                </excludes>
+              </artifactSet>
+              <filters>
+                <filter>
+                  <artifact>*:*</artifact>
+                  <excludes>
+                    <exclude>module-info.class</exclude>
+                    <exclude>META-INF/versions/*/module-info.class</exclude>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                    <exclude>META-INF/*.EC</exclude>
+                    <exclude>META-INF/jandex.idx</exclude>
+                  </excludes>
+                </filter>
+              </filters>
+              <transformers>
+                <!-- fabric8 and jackson find their providers through ServiceLoader. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer"/>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <manifestEntries>
+                    <!-- Jackson ships Java-version-specific classes under META-INF/versions. -->
+                    <Multi-Release>true</Multi-Release>
+                    <Plugin-Id>bifromq-k8s</Plugin-Id>
+                    <Plugin-Class>io.github.mcurcio.bifromq.k8s.MqttLoginPlugin</Plugin-Class>
+                    <Plugin-Version>${project.version}</Plugin-Version>
+                  </manifestEntries>
+                </transformer>
+              </transformers>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>
