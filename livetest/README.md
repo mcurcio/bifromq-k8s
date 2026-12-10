@@ -40,8 +40,8 @@ status is 0 only when every check passes.
 - **The plugin** is the plugin image mounted over the broker's `plugins` folder
   (`--mount type=image`, Docker's equivalent of a pod's image volume), which hides the image's
   demo plugin.
-- **The broker settings** are `standalone.yml` (the auth provider; a cluster environment name,
-  which the broker requires) and, through the official start script's environment,
+- **The broker settings** are `standalone.yml` (the auth provider; the HTTP API off; a cluster
+  environment name, which the broker requires) and, through the official start script's environment,
   `EXTRA_JVM_OPTS="-Dclient_redirect_check_interval_seconds=5 -DByPassPermCheckError=false"` and
   `JVM_HEAP_OPTS`.
 
@@ -52,7 +52,8 @@ status is 0 only when every check passes.
    `MqttLoginClientBalancer` as client balancer; nothing names the demo plugin; the type exists
    only under the configured group; the first full read succeeded.
 5. **The JVM options reach the JVM**: each option is on PID 1's command line, and the broker logs
-   `client_redirect_check_interval_seconds=5` and `ByPassPermCheckError=false` as in effect.
+   `client_redirect_check_interval_seconds=5` and `ByPassPermCheckError=false` as in effect. The
+   broker's HTTP API is off: a publish through it, which would need no login, is refused a connection.
 2. **Logins and rights**: right password accepted (3.1.1 and 5); wrong password refused (CONNACK
    4 and 134); a client id other than the user name refused (5); a publish no entry allows refused
    (MQTT 5: PUBACK 135; MQTT 3.1.1: the broker closes the connection, as 3.1.1 has no refusal

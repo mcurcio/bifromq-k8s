@@ -337,6 +337,11 @@ done
 check "the broker read client_redirect_check_interval_seconds=$check_interval" \
   has "$props" "BifroMQSysProp: client_redirect_check_interval_seconds=$check_interval"
 check "the broker's grant-on-error setting is off" has "$props" 'Setting: ByPassPermCheckError=false'
+# The broker's HTTP API asks for no login. With it on, this same request answers 200.
+out=$(mq wget -S -O - --post-data=x --header='tenant_id: default' --header='topic: canary/x' \
+  --header='client_type: x' --header='qos: 0' "http://$broker:8091/pub" 2>&1) || true
+evidence <<<"$out"
+check "the broker's HTTP API, which would publish without a login, is off" has "$out" 'Connection refused'
 
 # ---------------------------------------------------------------- 2. logins and rights
 

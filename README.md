@@ -12,8 +12,9 @@ with two extensions over one in-memory table of logins:
   its username and whose password matches the object's `passwordHash`, and grants each publish and
   subscribe by the login's access list (`acl`). It never calls the Kubernetes API on a connection's
   path, and fails closed: an error refuses or denies, never grants, and a plugin that cannot start
-  (a bad setting, a taken status port) refuses every login. The one gap is a plugin the broker
-  cannot load at all ([Security](#security)).
+  (a bad setting, a taken status port) refuses every login. Two things in the broker can still let
+  clients past it: a plugin the broker cannot load at all, and the broker's HTTP API, which is on by
+  default and must be turned off ([Security](#security)).
 - **`MqttLoginClientBalancer`** (the broker's client balancer) tells the broker to close an open
   connection whose login was deleted or whose password hash changed (a new password), so a
   rotation or removal takes effect within the broker's check interval. Each session is stamped at
@@ -148,6 +149,9 @@ The fields of each object:
 Two more changes to look for: the `action` label of `mqtt_login_permission_refusals_total` is now
 `publish`, `subscribe` or `connect` (was `pub`, `sub`, `conn`), and a bad setting no longer fails the
 plugin but makes it refuse every login (`mqtt_login_broken`).
+
+The 1.x example left the broker's HTTP API on: add `apiServerConfig.enable: false` to the broker's
+config ([Security](#security)).
 
 ## Configuration
 
@@ -306,6 +310,7 @@ The plugin sets none of the broker's settings; these go in the broker's own conf
 | Setting | Where | Value |
 |---|---|---|
 | `authProviderFQN` | `conf/standalone.yml` | `io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider` |
+| `apiServerConfig.enable` | `conf/standalone.yml` | `false`. The broker's HTTP API is on by default, on port 8091, and asks for no login ([Security](#security)). |
 | The client balancer | none | The broker loads `io.github.mcurcio.bifromq.k8s.MqttLoginClientBalancer` from the plugins folder by itself. It uses the first client balancer it finds, so install no other plugin that provides one. |
 | `-Dclient_redirect_check_interval_seconds` | JVM option (`EXTRA_JVM_OPTS`) | How often, in seconds, the broker asks the client balancer about each open connection: the most a rotation or removal waits to end a session. The broker's default of 600 is slow; the example sets 10. |
 | `-DByPassPermCheckError=false` | JVM option (`EXTRA_JVM_OPTS`) | A permission check that fails denies instead of granting. |
@@ -352,6 +357,10 @@ Every labelled series exists from the start at 0.
   - After every install or upgrade, once a real login is accepted (a broker still warming up refuses
     everyone), check that a made-up one is refused:
     `mosquitto_pub -h <broker> -i nobody -u nobody -P x -t x -m x` must fail.
+- **Turn the broker's HTTP API off.** BifroMQ 4.0.1 serves it on port 8091 by default and never asks
+  the plugin: anyone who can reach that port can, without a login, publish to any topic, close any
+  connection and read a session's details, its stamp included. Set `apiServerConfig.enable: false`,
+  as [`examples/bifromq-standalone.yml`](examples/bifromq-standalone.yml) does.
 - **Writing MqttLogin objects is broker access.** Anyone who can create or update MqttLogin
   objects in the watched namespace can make a login with any rights. Grant `create`, `update`,
   `patch` and `delete` on `mqttlogins` only to whatever issues logins, and keep the type out of
