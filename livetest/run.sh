@@ -8,7 +8,8 @@
 #   PLUGIN_IMAGE=<ref>  test that image instead of building one from this checkout
 #   LIVETEST_DIR=<dir>  where results and logs go (default: livetest/.work, gitignored)
 #   STATUS_PORT=<port>  host port for the plugin's status server (default 19180; part 8's second
-#                       broker takes the next port; part 9's third broker serves none)
+#                       broker takes the next port, part 10's fourth the one after; part 9's third
+#                       broker serves none)
 #   KEEP=1              leave the containers running afterwards (remove with: run.sh clean)
 set -euo pipefail
 
@@ -17,6 +18,7 @@ repo=$(cd "$here/.." && pwd)
 work=${LIVETEST_DIR:-$here/.work}
 status_port=${STATUS_PORT:-19180}
 broken_port=$((status_port + 1))
+unsafe_port=$((status_port + 2))
 
 # Pinned images: the broker release the plugin is built for; k3s stands in for a cluster's API.
 k3s_image=rancher/k3s:v1.36.7-k3s1@sha256:554a006738a9a290295ac4bcd3c14ec850e75da3bec7b112da4131d5f9ab202f
@@ -29,6 +31,7 @@ k3s=livetest-k3s
 broker=livetest-bifromq
 broken=livetest-broken
 empty=livetest-empty
+unsafe=livetest-unsafe
 tools=livetest-mqtt
 namespace=livetest
 # The type is installed under a group other than the default, the way the README says, and the
@@ -178,9 +181,10 @@ save_logs() {
     >"$work/logs/broker-plugin-warn-error.log" 2>/dev/null || true
   curl -fsS "http://127.0.0.1:$status_port/metrics" >"$work/logs/metrics.txt" 2>/dev/null || true
   local c
-  for c in "$broker" "$broken" "$empty"; do docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true; done
+  for c in "$broker" "$broken" "$empty" "$unsafe"; do docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true; done
   docker exec "$broken" sh -c 'cat logs/plugin.log' >"$work/logs/$broken-plugin.log" 2>/dev/null || true
   docker exec "$empty" sh -c 'cat logs/plugin.log logs/info.log' >"$work/logs/$empty-plugin-info.log" 2>/dev/null || true
+  docker exec "$unsafe" sh -c 'cat logs/plugin.log' >"$work/logs/$unsafe-plugin.log" 2>/dev/null || true
   for c in $(docker ps -a --format '{{.Names}}' --filter 'name=^livetest-sub-'); do
     docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true
   done
@@ -735,3 +739,53 @@ check "MQTT 5, any login: refused, unsupported protocol version (132)" \
   test "$(count "$out" 'received CONNACK \(132\)')" = "${#logins[@]}"
 check "no attempt was ever accepted" lacks "$attempts$out" 'CONNACK \(0\)'
 check "no message was ever sent" lacks "$attempts$out" 'received PUBACK'
+
+# ---------------------------------------------------------------- 10. a protocol switch left on
+
+log ""
+log "== 10. a broker with a protocol switch left on: the plugin refuses every login and says why"
+# The first broker's setup with -DMQTT5Enabled=false left out. Had the login check not loaded, this
+# broker would admit anyone over MQTT 5; the plugin cannot close that, so it refuses its own logins,
+# even a real one, and keeps the pod out of its Service with /ready 503.
+docker run -d --name "$unsafe" --hostname bifromq-unsafe --network "$net" \
+  -p "127.0.0.1:$unsafe_port:9180" \
+  --mount "type=image,source=$plugin_image,target=/home/bifromq/plugins" \
+  -v "$here/standalone.yml:/home/bifromq/conf/standalone.yml:ro" \
+  -v "$work/sa:/var/run/secrets/kubernetes.io/serviceaccount:ro" \
+  -e KUBERNETES_SERVICE_HOST=k3s -e KUBERNETES_SERVICE_PORT=6443 \
+  -e MQTTLOGIN_API_GROUP="$group" \
+  -e EXTRA_JVM_OPTS="${extra_jvm_opts/ -DMQTT5Enabled=false/}" -e JVM_HEAP_OPTS="$heap_opts" \
+  "$broker_image" >/dev/null
+# login_as <protocol>: the canary's real login against this broker.
+login_as() {
+  mq mosquitto_pub -d -h "$unsafe" -V "$1" -q 1 -i canary -u canary -P "$(password canary)" -t canary/up -m up 2>&1
+}
+unsafe_metrics() { curl -s "http://127.0.0.1:$unsafe_port/metrics" || true; }
+attempts=''
+for ((i = 0; i < 120; i++)); do
+  attempts+=$(login_as 5 || true)$'\n'
+  if has "$(unsafe_metrics)" '^mqtt_login_auth_refusals_total\{reason="broken"\} [1-9]'; then break; fi
+  sleep 1
+done
+last=$(login_as 5; login_as mqttv311) || true
+evidence <<<"$last"
+opts=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$unsafe" | grep '^EXTRA_JVM_OPTS=' || true)
+evidence <<<"$opts"
+only_mqtt5_on() { has "$opts" '-DMQTT3Enabled=false -DMQTT4Enabled=false' && lacks "$opts" MQTT5Enabled; }
+check "its JVM options turn MQTT 3.1 and 3.1.1 off but leave MQTT5Enabled out" only_mqtt5_on
+out=$(unsafe_metrics | grep -E '^mqtt_login_(broken|auth_refusals_total\{reason="broken"\})' || true)
+evidence <<<"$out"
+check "the plugin refused the logins" has "$out" 'reason="broken"\} [1-9]'
+check "mqtt_login_broken is 1" has "$out" '^mqtt_login_broken 1\.0$'
+check "a real login is refused over MQTT 5 (128) and 3.1.1 (3)" \
+  test "$(count "$last" 'received CONNACK \((128|3)\)')" = 2
+check "no attempt was ever accepted" lacks "$attempts$last" 'CONNACK \(0\)'
+out=$(curl -s -w ' %{http_code}' "http://127.0.0.1:$unsafe_port/ready" || true)
+evidence <<<"$out"
+check "/ready names the missing option" has "$out" 'broken: .*add -DMQTT5Enabled=false to'
+check "/ready answers 503" has "$out" ' 503$'
+out=$({ docker logs "$unsafe" 2>&1; docker exec "$unsafe" sh -c 'cat logs/plugin.log'; } |
+  grep -E 'bifromq-k8s could not start|[Aa]uth provider plugin' || true)
+evidence <<<"$out"
+check "the reason is logged as an error" has "$out" 'ERROR.*could not start.*-DMQTT5Enabled=false'
+check "the broker runs the plugin's auth provider" has "$out" 'Auth provider plugin type: .*MqttLoginAuthProvider'

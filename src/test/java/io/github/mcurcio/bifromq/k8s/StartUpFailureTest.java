@@ -22,6 +22,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -44,6 +45,9 @@ import org.junit.jupiter.api.Test;
 class StartUpFailureTest {
 
   private static final Path NO_FILE = Path.of("/nonexistent/namespace");
+  /** The JVM options of a fail-safe broker (README, Fail-safe start). */
+  private static final Map<String, String> FAIL_SAFE =
+      Map.of("MQTT3Enabled", "false", "MQTT4Enabled", "false", "MQTT5Enabled", "false");
 
   private MqttLoginContext context = new MqttLoginContext(TestContexts.descriptor());
 
@@ -117,7 +121,7 @@ class StartUpFailureTest {
   @Test
   void aMissingNamespaceIsReportedOnReady() throws Exception {
     int port = freePort();
-    context.start(Map.of("MQTTLOGIN_STATUS_PORT", String.valueOf(port)), NO_FILE);
+    context.start(Map.of("MQTTLOGIN_STATUS_PORT", String.valueOf(port)), NO_FILE, FAIL_SAFE::get);
     HttpResponse<String> ready = get(port, "/ready");
     assertEquals(503, ready.statusCode());
     assertTrue(ready.body().startsWith("broken: MQTTLOGIN_NAMESPACE is not set"), ready.body());
@@ -131,7 +135,8 @@ class StartUpFailureTest {
       taken.bind(new InetSocketAddress("0.0.0.0", 0));
       context.start(
           Map.of("MQTTLOGIN_STATUS_PORT", String.valueOf(taken.getLocalPort()), "MQTTLOGIN_NAMESPACE", "mqtt"),
-          NO_FILE);
+          NO_FILE,
+          FAIL_SAFE::get);
       String reason = context.startUp().failure().orElseThrow();
       assertTrue(reason.contains("port " + taken.getLocalPort()), reason);
       assertRefusesEverything(context);
@@ -150,11 +155,57 @@ class StartUpFailureTest {
         };
     int port = freePort();
     context.start(
-        Map.of("MQTTLOGIN_STATUS_PORT", String.valueOf(port), "MQTTLOGIN_NAMESPACE", "mqtt"), NO_FILE);
+        Map.of("MQTTLOGIN_STATUS_PORT", String.valueOf(port), "MQTTLOGIN_NAMESPACE", "mqtt"),
+        NO_FILE,
+        FAIL_SAFE::get);
     String body = get(port, "/ready").body();
     assertTrue(body.startsWith("broken: the Kubernetes client could not start"), body);
     assertFalse(body.contains("token-abc"), body);
     assertRefusesEverything(context);
+  }
+
+  /**
+   * A broker started without one of the protocol switches off admits everyone whenever the login check
+   * does not load; the plugin cannot close that, so it refuses its own logins and says why on /ready.
+   */
+  @Test
+  void aProtocolSwitchLeftOnRefusesEverythingAndIsReportedOnReady() throws Exception {
+    int port = freePort();
+    Map<String, String> properties = new HashMap<>(FAIL_SAFE);
+    properties.remove("MQTT5Enabled");
+    context.start(
+        Map.of("MQTTLOGIN_STATUS_PORT", String.valueOf(port), "MQTTLOGIN_NAMESPACE", "mqtt"),
+        NO_FILE,
+        properties::get);
+    HttpResponse<String> ready = get(port, "/ready");
+    assertEquals(503, ready.statusCode());
+    assertTrue(
+        ready.body().startsWith("broken: the broker's own MQTT protocol switches must be off: add -DMQTT5Enabled=false"),
+        ready.body());
+    assertTrue(get(port, "/metrics").body().contains("mqtt_login_broken 1.0\n"));
+    assertRefusesEverything(context);
+    // The first reason is kept: the login check built in assertRefusesEverything found no setting
+    // provider either.
+    assertTrue(context.startUp().failure().orElseThrow().contains("-DMQTT5Enabled=false"));
+  }
+
+  /** Its protocols would stay off whatever the login check says: an outage /ready must show. */
+  @Test
+  void aLoginCheckBuiltWithoutTheSettingProviderRefusesEverything() {
+    context.settings(TestContexts.SETTINGS);
+    new MqttLoginAuthProvider(context);
+    String reason = context.startUp().failure().orElseThrow();
+    assertTrue(reason.startsWith("the broker did not build MqttLoginSettingProvider"), reason);
+    assertRefusesEverything(context);
+  }
+
+  /** The broker's order: the setting provider, then the login check. Nothing fails. */
+  @Test
+  void theSettingProviderThenTheLoginCheckStartClean() {
+    context.settings(TestContexts.SETTINGS);
+    new MqttLoginSettingProvider(context);
+    new MqttLoginAuthProvider(context);
+    assertEquals(Optional.empty(), context.startUp().failure());
   }
 
   @Test
