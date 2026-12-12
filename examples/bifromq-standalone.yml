@@ -11,6 +11,8 @@
 #   -Dclient_redirect_check_interval_seconds=10  how often the broker asks the plugin about each
 #                                                open connection (the broker's default is 600)
 #   -DByPassPermCheckError=false                 a failed permission check denies, never grants
+# REQUIRED: without it the broker uses the auth provider whose class name sorts first, which may be
+# another plugin's while this plugin's setting provider switches the protocols on.
 authProviderFQN: "io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider"
 # REQUIRED: switches the protocols back on, for the plugin's tenant, once its login check runs.
 settingProviderFQN: "io.github.mcurcio.bifromq.k8s.MqttLoginSettingProvider"

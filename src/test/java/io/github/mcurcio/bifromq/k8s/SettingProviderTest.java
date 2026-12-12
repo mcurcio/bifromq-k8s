@@ -3,7 +3,9 @@ package io.github.mcurcio.bifromq.k8s;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.mcurcio.bifromq.k8s.core.Settings;
 import io.github.mcurcio.bifromq.k8s.kube.PluginMetrics;
 import java.util.EnumSet;
 import java.util.List;
@@ -64,6 +66,24 @@ class SettingProviderTest {
       assertNull(provider.provide(setting, null), setting + " for no tenant");
     }
     for (Setting setting : EnumSet.complementOf(EnumSet.copyOf(PROTOCOLS))) {
+      assertNull(provider.provide(setting, TestContexts.TENANT), setting.name());
+    }
+  }
+
+  /** An error inside the provider is no answer, never true. */
+  @Test
+  void anErrorIsNoAnswer() {
+    MqttLoginContext context =
+        new MqttLoginContext(TestContexts.descriptor()) {
+          @Override
+          public Settings settings() {
+            throw new IllegalStateException("settings unreadable");
+          }
+        };
+    MqttLoginSettingProvider provider = new MqttLoginSettingProvider(context);
+    new MqttLoginAuthProvider(context);
+    assertTrue(context.loginCheckBuilt().marked());
+    for (Setting setting : PROTOCOLS) {
       assertNull(provider.provide(setting, TestContexts.TENANT), setting.name());
     }
   }
