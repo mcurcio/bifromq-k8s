@@ -2,6 +2,7 @@ package io.github.mcurcio.bifromq.k8s;
 
 import io.fabric8.kubernetes.client.Config;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.github.mcurcio.bifromq.k8s.core.LoginCheck;
 import io.github.mcurcio.bifromq.k8s.core.LoginTable;
 import io.github.mcurcio.bifromq.k8s.core.Settings;
 import io.github.mcurcio.bifromq.k8s.core.StartUp;
@@ -17,8 +18,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * The state both extensions share: the {@link Settings}, one {@link LoginTable}, whether the
- * plugin started ({@link StartUp}) and the metrics. {@link #init()} runs on a thread whose context class loader is the plugin's (BifroMQPlugin.start);
+ * The state the extensions share: the {@link Settings}, one {@link LoginTable}, whether the
+ * plugin started ({@link StartUp}), whether its login check runs ({@link LoginCheck}) and the metrics.
+ * BifroMQ makes one context per plugin and hands it to every extension it builds. {@link #init()} runs on a thread whose context class loader is the plugin's (BifroMQPlugin.start);
  * the watch and status threads are made there, so they carry it too.
  */
 public class MqttLoginContext extends BifroMQPluginContext {
@@ -28,6 +30,7 @@ public class MqttLoginContext extends BifroMQPluginContext {
   private final Clock clock = Clock.systemUTC();
   private final LoginTable table = new LoginTable(clock);
   private final StartUp startUp = new StartUp();
+  private final LoginCheck loginCheck = new LoginCheck();
   private final PluginMetrics metrics = new PluginMetrics(table, startUp);
   private volatile Settings settings;
   private KubernetesClient client;
@@ -110,6 +113,11 @@ public class MqttLoginContext extends BifroMQPluginContext {
 
   public StartUp startUp() {
     return startUp;
+  }
+
+  /** Set by {@link MqttLoginAuthProvider}'s constructor alone; nothing at plugin level sets it. */
+  public LoginCheck loginCheck() {
+    return loginCheck;
   }
 
   public PluginMetrics metrics() {

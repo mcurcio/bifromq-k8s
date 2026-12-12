@@ -8,7 +8,7 @@
 #   PLUGIN_IMAGE=<ref>  test that image instead of building one from this checkout
 #   LIVETEST_DIR=<dir>  where results and logs go (default: livetest/.work, gitignored)
 #   STATUS_PORT=<port>  host port for the plugin's status server (default 19180; part 8's second
-#                       broker takes the next port)
+#                       broker takes the next port; part 9's third broker serves none)
 #   KEEP=1              leave the containers running afterwards (remove with: run.sh clean)
 set -euo pipefail
 
@@ -28,15 +28,18 @@ net=bifromq-livetest
 k3s=livetest-k3s
 broker=livetest-bifromq
 broken=livetest-broken
+empty=livetest-empty
 tools=livetest-mqtt
 namespace=livetest
 # The type is installed under a group other than the default, the way the README says, and the
 # plugin is told that group: this tests the configurable group end to end.
 default_group=mqtt.mcurcio.github.io
 group=mqtt.example.com
-# The broker JVM options under test, as the README's broker settings give them.
+# The broker JVM options under test, as the README's broker settings give them: every protocol off
+# until the plugin's setting provider switches it on, the disconnect-check interval, and no grant on error.
 check_interval=5
-extra_jvm_opts="-Dclient_redirect_check_interval_seconds=$check_interval -DByPassPermCheckError=false"
+protocols_off="-DMQTT3Enabled=false -DMQTT4Enabled=false -DMQTT5Enabled=false -Dsetting_provide_init_value=true"
+extra_jvm_opts="$protocols_off -Dclient_redirect_check_interval_seconds=$check_interval -DByPassPermCheckError=false"
 heap_opts="-Xms256m -Xmx512m -XX:MaxDirectMemorySize=256m"
 # mosquitto_sub retries a lost connection after 1 s (libmosquitto's default reconnect delay).
 reconnect_delay=1
@@ -175,8 +178,9 @@ save_logs() {
     >"$work/logs/broker-plugin-warn-error.log" 2>/dev/null || true
   curl -fsS "http://127.0.0.1:$status_port/metrics" >"$work/logs/metrics.txt" 2>/dev/null || true
   local c
-  for c in "$broker" "$broken"; do docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true; done
+  for c in "$broker" "$broken" "$empty"; do docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true; done
   docker exec "$broken" sh -c 'cat logs/plugin.log' >"$work/logs/$broken-plugin.log" 2>/dev/null || true
+  docker exec "$empty" sh -c 'cat logs/plugin.log logs/info.log' >"$work/logs/$empty-plugin-info.log" 2>/dev/null || true
   for c in $(docker ps -a --format '{{.Names}}' --filter 'name=^livetest-sub-'); do
     docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true
   done
@@ -308,7 +312,7 @@ broker_started=$(docker inspect -f '{{.State.StartedAt}}' "$broker")
 log ""
 log "== 1. the plugin loads, and the demo plugin is not used"
 plugins=$(docker exec "$broker" ls /home/bifromq/plugins)
-loaded=$(docker exec "$broker" sh -c 'grep -h -E "Loaded plugin|Auth provider plugin type|Client balancer loaded|demo" logs/info.log logs/plugin.log' || true)
+loaded=$(docker exec "$broker" sh -c 'grep -h -E "Loaded plugin|Auth provider plugin type|Client balancer loaded|Setting provider plugin|demo" logs/info.log logs/plugin.log' || true)
 printf 'plugins folder: %s\n%s\n' "$plugins" "$loaded" | evidence
 check "the plugins folder holds only the plugin jar (the image's demo jar is hidden)" \
   test "$plugins" = bifromq-k8s.jar
@@ -318,6 +322,8 @@ check "the auth provider is MqttLoginAuthProvider" \
   has "$loaded" 'Auth provider plugin type: io\.github\.mcurcio\.bifromq\.k8s\.MqttLoginAuthProvider'
 check "the client balancer is MqttLoginClientBalancer" \
   has "$loaded" 'Client balancer loaded: io\.github\.mcurcio\.bifromq\.k8s\.MqttLoginClientBalancer'
+check "the setting provider is MqttLoginSettingProvider" \
+  has "$loaded" 'Setting provider plugin type: io\.github\.mcurcio\.bifromq\.k8s\.MqttLoginSettingProvider'
 check "nothing from the demo plugin is named" lacks "$loaded" demo
 check "the type is installed only under the configured group $group" \
   test "$(kc get crd -o name | grep -c mqttlogins)" = 1
@@ -329,7 +335,7 @@ check "the table holds the 12 logins" metric_is mqtt_login_logins 12.0
 log ""
 log "== 5. the JVM options set through the official start script reach the JVM"
 cmdline=$(docker exec "$broker" sh -c 'tr "\0" " " </proc/1/cmdline')
-props=$(docker exec "$broker" sh -c 'grep -h -E "BifroMQSysProp: client_redirect_check_interval_seconds|Setting: ByPassPermCheckError" logs/info.log' || true)
+props=$(docker exec "$broker" sh -c 'grep -h -E "BifroMQSysProp: client_redirect_check_interval_seconds|Setting: (ByPassPermCheckError|MQTT[345]Enabled)=" logs/info.log' || true)
 printf 'pid 1: %s\n%s\n' "$cmdline" "$props" | evidence
 for opt in $extra_jvm_opts $heap_opts; do
   check "the JVM command line holds $opt" has "$cmdline" " $opt( |$)"
@@ -337,6 +343,9 @@ done
 check "the broker read client_redirect_check_interval_seconds=$check_interval" \
   has "$props" "BifroMQSysProp: client_redirect_check_interval_seconds=$check_interval"
 check "the broker's grant-on-error setting is off" has "$props" 'Setting: ByPassPermCheckError=false'
+for protocol in 3 4 5; do
+  check "the broker's own MQTT${protocol}Enabled is off (the plugin switches it on)" has "$props" "Setting: MQTT${protocol}Enabled=false"
+done
 # The broker's HTTP API asks for no login. With it on, this same request answers 200.
 out=$(mq wget -S -O - --post-data=x --header='tenant_id: default' --header='topic: canary/x' \
   --header='client_type: x' --header='qos: 0' "http://$broker:8091/pub" 2>&1) || true
@@ -351,6 +360,15 @@ out=$(pub -V mqttv311 -i canary -u canary -P "$(password canary)" -t canary/x -m
 check "MQTT 3.1.1, right password: accepted" has "$out" 'received CONNACK \(0\)'
 out=$(pub -V 5 -i canary -u canary -P "$(password canary)" -t canary/x -m hi) || true
 check "MQTT 5, right password: accepted" has "$out" 'received CONNACK \(0\)'
+# All three protocols are off in the broker's own settings: these logins prove the plugin's setting
+# provider switched each on for the plugin's tenant.
+out=$(pub -V mqttv31 -i canary -u canary -P "$(password canary)" -t canary/x -m hi) || true
+check "MQTT 3.1, right password: accepted" has "$out" 'received CONNACK \(0\)'
+out=$(pub -V mqttv311 -i nobody -u nobody -P x -t canary/x -m hi) || true
+evidence <<<"$out"
+check "MQTT 3.1.1, unknown login: refused, bad user name or password (4)" has "$out" 'received CONNACK \(4\)'
+out=$(pub -V 5 -i nobody -u nobody -P x -t canary/x -m hi) || true
+check "MQTT 5, unknown login: refused, bad user name or password (134)" has "$out" 'received CONNACK \(134\)'
 t0=$(now)
 out=$(pub -V mqttv311 -i canary -u canary -P wrong -t canary/x -m hi) || true
 log "  observed (not a check): the refusal took $(secs "$t0" "$(now)") s, docker exec included"
@@ -673,3 +691,47 @@ evidence <<<"$out"
 check "the reason is logged as an error" has "$out" 'ERROR.*could not start.*MQTTLOGIN_NAMESPACE is not set'
 check "the broker runs the plugin's auth provider" has "$out" 'Auth provider plugin type: .*MqttLoginAuthProvider'
 check "not its development one" lacks "$out" 'DEV ONLY'
+
+# ---------------------------------------------------------------- 9. no plugin at all
+
+log ""
+log "== 9. with no plugin at all, every connection is refused"
+# The same broker settings over an empty plugins folder (a plugin image that did not mount, say). The
+# broker falls back to its development login check, which admits every login, and to its built-in
+# settings, which the -D options turn off: it refuses every connection on the protocol version, which it
+# checks after the login. Nothing of the plugin runs here.
+docker run -d --name "$empty" --hostname bifromq-empty --network "$net" \
+  --tmpfs /home/bifromq/plugins \
+  -v "$here/standalone.yml:/home/bifromq/conf/standalone.yml:ro" \
+  -e EXTRA_JVM_OPTS="$extra_jvm_opts" -e JVM_HEAP_OPTS="$heap_opts" \
+  "$broker_image" >/dev/null
+# knock <protocol> <username> [password]: one CONNECT and a publish, as any login.
+knock() { mq mosquitto_pub -d -h "$empty" -V "$1" -q 1 -i "$2" -u "$2" -P "${3:-x}" -t any/topic -m hi 2>&1; }
+# The broker refuses everyone while it warms up too, so wait for the refusal on the protocol version
+# (MQTT 5: 132, unsupported protocol version), and keep every attempt on the way.
+attempts=''
+for ((i = 0; i < 120; i++)); do
+  attempts+=$(knock 5 intruder || true)$'\n'
+  if has "$attempts" 'received CONNACK \(132\)'; then break; fi
+  sleep 1
+done
+logins=(intruder default/intruder "$namespace/canary" canary)
+out=''
+for login in "${logins[@]}"; do
+  for protocol in mqttv31 mqttv311 5; do
+    out+="[$protocol as $login] $(knock "$protocol" "$login" "$(password canary)" || true)"$'\n'
+  done
+done
+evidence <<<"$out"
+plugin_log=$(docker exec "$empty" sh -c 'cat logs/plugin.log logs/info.log' | grep -E 'DEV ONLY|Loaded plugin' || true)
+evidence <<<"$plugin_log"
+check "the plugins folder is empty" test -z "$(docker exec "$empty" ls -A /home/bifromq/plugins)"
+check "the broker runs its development login check, which admits every login" \
+  has "$plugin_log" 'No auth provider plugin available, use DEV ONLY'
+check "and its built-in settings" has "$plugin_log" 'No setting provider plugin available, use DEV ONLY'
+check "MQTT 3.1 and 3.1.1, any login: refused, unacceptable protocol version (1)" \
+  test "$(count "$out" 'received CONNACK \(1\)')" = $((${#logins[@]} * 2))
+check "MQTT 5, any login: refused, unsupported protocol version (132)" \
+  test "$(count "$out" 'received CONNACK \(132\)')" = "${#logins[@]}"
+check "no attempt was ever accepted" lacks "$attempts$out" 'CONNACK \(0\)'
+check "no message was ever sent" lacks "$attempts$out" 'received PUBACK'

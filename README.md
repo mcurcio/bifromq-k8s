@@ -6,20 +6,23 @@ by the broker. Rotating
 or deleting a login ends that login's open sessions without a restart.
 
 It is a [pf4j](https://pf4j.org/) plugin for [Apache BifroMQ](https://bifromq.apache.org/) 4.x
-with two extensions over one in-memory table of logins:
+with three extensions over one in-memory table of logins:
 
 - **`MqttLoginAuthProvider`** (the broker's auth provider) accepts a login whose client id equals
   its username and whose password matches the object's `passwordHash`, and grants each publish and
   subscribe by the login's access list (`acl`). It never calls the Kubernetes API on a connection's
   path, and fails closed: an error refuses or denies, never grants, and a plugin that cannot start
-  (a bad setting, a taken status port) refuses every login. Two things in the broker can still let
-  clients past it: a plugin the broker cannot load at all, and the broker's HTTP API, which is on by
-  default and must be turned off ([Security](#security)).
+  (a bad setting, a taken status port) refuses every login. The broker's HTTP API, which is on by
+  default, lets clients past it and must be turned off ([Security](#security)).
 - **`MqttLoginClientBalancer`** (the broker's client balancer) tells the broker to close an open
   connection whose login was deleted or whose password hash changed (a new password), so a
   rotation or removal takes effect within the broker's check interval. Each session is stamped at
   login with a digest of the login's password hash; a session whose stamp no longer matches is
   ended.
+- **`MqttLoginSettingProvider`** (the broker's setting provider) switches the MQTT protocols on for
+  the plugin's tenant, and only once the login check above runs. With the broker's own protocol
+  settings off, a broker whose login check did not load refuses every connection instead of
+  admitting everyone ([Fail-safe start](#fail-safe-start-required)).
 
 The plugin keeps the table in step with a list, then a watch with bookmarks; a lost watch marks
 the table stale (kept, never emptied) and is retried with a back-off of 1 to 30 s, and a full
@@ -61,12 +64,14 @@ Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
    The plugin reads only the namespace the broker runs in (or `MQTTLOGIN_NAMESPACE`), so the Role
    and the logins go there too.
 
-3. Add the plugin to the broker's pod and name its auth provider in the broker's config:
+3. Add the plugin to the broker's pod, name its auth provider and setting provider in the broker's
+   config, and turn the broker's own MQTT protocols off ([Fail-safe start](#fail-safe-start-required)):
    [`examples/pod-snippet.yaml`](examples/pod-snippet.yaml) mounts the plugin image as the
    broker's `plugins` folder (an image volume, so the official `apache/bifromq` image runs
-   unmodified), and [`examples/bifromq-standalone.yml`](examples/bifromq-standalone.yml) is the
-   broker config. Outside Kubernetes image volumes, copy the jar from the release into the
-   broker's `plugins` folder instead.
+   unmodified) and sets the JVM options, and
+   [`examples/bifromq-standalone.yml`](examples/bifromq-standalone.yml) is the broker config.
+   Outside Kubernetes image volumes, copy the jar from the release into the broker's `plugins`
+   folder instead.
 
 4. Create a login from [`examples/mqttlogin.yaml`](examples/mqttlogin.yaml) with a new random
    password. The example's own password, `change-me`, is published with its hash: never apply
@@ -305,15 +310,66 @@ The live test installs the type this way, under `mqtt.example.com`, on every run
 
 ## Broker settings
 
-The plugin sets none of the broker's settings; these go in the broker's own config:
+These go in the broker's own config. The first five are required for a fail-safe start (below):
 
 | Setting | Where | Value |
 |---|---|---|
+| `-DMQTT3Enabled=false`, `-DMQTT4Enabled=false`, `-DMQTT5Enabled=false` | JVM options (`EXTRA_JVM_OPTS`) | **Required.** The broker's own value of each protocol switch (MQTT 3.1, 3.1.1, 5): off, so that only the plugin can switch them on. |
+| `-Dsetting_provide_init_value=true` | JVM option (`EXTRA_JVM_OPTS`) | **Required.** The broker asks the setting provider on the first lookup, instead of serving its own value until the first refresh. |
+| `settingProviderFQN` | `conf/standalone.yml` | **Required.** `io.github.mcurcio.bifromq.k8s.MqttLoginSettingProvider`. With it named, the broker stops at start if another plugin's setting provider is installed instead. |
 | `authProviderFQN` | `conf/standalone.yml` | `io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider` |
 | `apiServerConfig.enable` | `conf/standalone.yml` | `false`. The broker's HTTP API is on by default, on port 8091, and asks for no login ([Security](#security)). |
 | The client balancer | none | The broker loads `io.github.mcurcio.bifromq.k8s.MqttLoginClientBalancer` from the plugins folder by itself. It uses the first client balancer it finds, so install no other plugin that provides one. |
 | `-Dclient_redirect_check_interval_seconds` | JVM option (`EXTRA_JVM_OPTS`) | How often, in seconds, the broker asks the client balancer about each open connection: the most a rotation or removal waits to end a session. The broker's default of 600 is slow; the example sets 10. |
 | `-DByPassPermCheckError=false` | JVM option (`EXTRA_JVM_OPTS`) | A permission check that fails denies instead of granting. |
+
+### Fail-safe start (required)
+
+No broker using this plugin may admit a caller without a valid login, at any moment, start-up and
+restarts included. BifroMQ 4.0.1 does not ensure this by itself: whenever no auth provider loads,
+it uses a development one that admits every login and grants every topic, even with
+`authProviderFQN` set. Two cases lead there:
+
+1. **The plugin is missing**: the plugins folder is empty or mounted elsewhere, the jar is damaged,
+   or the broker's version does not fit. No `/ready` is served, so a readiness probe keeps the pod
+   out of its Service, but anyone who dials the pod directly is admitted until a probe or a person
+   stops it.
+2. **The plugin loads but its login check fails to build** (a class it needs is missing, say). The
+   broker builds each extension on its own and skips one that fails, so it falls back to the
+   development login check while the rest of the plugin, `/ready` and `/metrics` included, runs and
+   answers normally. The broker stays open for as long as it runs, and the probes pass.
+
+The five required settings close both. The broker's own protocol switches are off, and only
+`MqttLoginSettingProvider` switches them on: for the plugin's tenant (`MQTTLOGIN_TENANT_ID`) and
+only once `MqttLoginAuthProvider` has been built (the last step of its constructor says so;
+nothing else does). The broker checks the protocol version right after the login and before any
+session or message, so in both cases above it lets the development check admit a login and then
+refuses the connection: CONNACK 1 (unacceptable protocol version) for MQTT 3.1 and 3.1.1, 132
+(unsupported protocol version) for MQTT 5. The live test checks the first case with a broker whose
+plugins folder is empty; a unit test checks the second with a login check whose constructor throws.
+
+What it costs, and what to know:
+
+- **Start-up.** The broker caches each setting answer per tenant. With
+  `setting_provide_init_value=true` the first lookup asks the plugin; an empty answer falls back to
+  the broker's own value (off) and is kept until a refresh, which runs on the first lookup more than
+  `setting_refresh_seconds` (default 5) later and serves the kept value meanwhile; a `true` already
+  kept is never replaced by an empty answer. The broker looks these settings up only for a
+  connection whose login succeeded, and the plugin's login check is built before it can accept a
+  login, so the first lookup should already find it built. Were a lookup ever to come first, that
+  tenant's protocols would stay off until a refresh: about 5 s and one more connection attempt.
+  Without `setting_provide_init_value=true` the broker would serve "off" on the first lookup
+  whatever the plugin says, and switch on only after a refresh.
+- **A setting provider that fails to build** leaves the broker on its built-in settings, so every
+  protocol stays off and every connection is refused: closed, but an outage, with `/ready` at 200.
+- **Other tenants** stay off. The plugin gives every login its one tenant, so this changes nothing
+  for its own logins.
+- **Rollback.** A plugin older than 2.1.0 has no setting provider, so with these settings it leaves
+  every protocol off and the broker refuses every connection, valid logins included: closed, but an
+  outage. Roll the plugin back together with the settings, or keep 2.1.0 or later.
+- **Deleting the settings** reopens both cases above. So does a BifroMQ release that changes how
+  missing plugins or settings are handled: after every broker upgrade, run the check under
+  [Security](#security).
 
 ## Status and metrics
 
@@ -345,12 +401,12 @@ Every labelled series exists from the start at 0.
 
 ## Security
 
-- **A plugin the broker cannot load leaves the broker open.** With no auth provider at all, BifroMQ
-  4.0.1 falls back to a development one that accepts every login and grants every topic, even with
-  `authProviderFQN` set; it only logs `No auth provider plugin available, use DEV ONLY one
-  instead` (in `logs/plugin.log`). The plugin turns its own start-up errors into refusals, but it cannot act when its
-  classes never load: the plugins folder is empty or mounted elsewhere, the jar is damaged, or the
-  broker's version does not fit. Two things to do:
+- **Without the fail-safe settings, a plugin the broker cannot load leaves the broker open.** With
+  no auth provider at all, BifroMQ 4.0.1 falls back to a development one that accepts every login
+  and grants every topic, even with `authProviderFQN` set; it only logs `No auth provider plugin
+  available, use DEV ONLY one instead` (in `logs/plugin.log`). The plugin turns its own start-up
+  errors into refusals, but it cannot act when its login check never loads. The five settings in
+  [Fail-safe start](#fail-safe-start-required) make such a broker refuse every connection. Also:
   - Make `/ready` the broker's readiness probe, as the example does. A plugin that did not load
     serves no `/ready`, so the pod never becomes ready and its Service sends it no clients (unless
     the Service sets `publishNotReadyAddresses`, or clients connect to the pod directly).
@@ -393,20 +449,21 @@ livetest/run.sh                     # the plugin in a real broker against k3s
 ```
 
 The [live test](livetest/README.md) runs the official broker with the plugin against a real
-Kubernetes API server (k3s) and real MQTT clients, and checks logins, rights, rotation, removal
-and an API outage end to end. CI runs all four on every pull request.
+Kubernetes API server (k3s) and real MQTT clients, and checks logins, rights, rotation, removal,
+an API outage and a broker with no plugin at all end to end. CI runs all four on every pull request.
 
 ## Extending
 
 The code is split so the decisions are plain Java with no Kubernetes or broker types:
 
 - `core` (`io.github.mcurcio.bifromq.k8s.core`): `Settings`, `StartUp` (whether the plugin
-  started), `LoginValidator` (the type's rules, applied again), `PasswordHash` (the `passwordHash`
+  started), `LoginCheck` (whether the login check was built), `LoginValidator` (the type's rules, applied again), `PasswordHash` (the `passwordHash`
   form, the password check and the session stamp), `LoginTable` (the table and its staleness),
   `TopicFilters` (MQTT matching, one filter covering another, two filters sharing a topic) and `AclRule` (what a login may publish
   and subscribe to).
 - `kube`: `LoginWatcher` (list and watch), `StatusServer` and `PluginMetrics`.
-- The extensions (`MqttLoginAuthProvider`, `MqttLoginClientBalancer`) only read the table.
+- The extensions (`MqttLoginAuthProvider`, `MqttLoginClientBalancer`) only read the table;
+  `MqttLoginSettingProvider` reads only `LoginCheck` and the tenant.
 
 A change to the type changes `deploy/mqttlogin-crd.yaml` and `LoginValidator` together;
 `SchemaContractTest` fails when they disagree. See [CONTRIBUTING.md](CONTRIBUTING.md).

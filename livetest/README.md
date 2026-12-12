@@ -27,6 +27,7 @@ status is 0 only when every check passes.
 | `livetest-k3s` | `rancher/k3s` | a cluster's API server |
 | `livetest-bifromq` | `apache/bifromq:4.0.1-incubating` | one broker pod |
 | `livetest-broken` | the same | a broker pod whose plugin cannot start |
+| `livetest-empty` | the same | a broker pod with no plugin at all (an empty plugins folder) |
 | `livetest-mqtt`, `livetest-sub-*` | `eclipse-mosquitto` | MQTT clients (3.1.1 and 5) |
 
 - **The type** is `deploy/mqttlogin-crd.yaml`, installed under the group `mqtt.example.com`
@@ -40,22 +41,25 @@ status is 0 only when every check passes.
 - **The plugin** is the plugin image mounted over the broker's `plugins` folder
   (`--mount type=image`, Docker's equivalent of a pod's image volume), which hides the image's
   demo plugin.
-- **The broker settings** are `standalone.yml` (the auth provider; the HTTP API off; a cluster
-  environment name, which the broker requires) and, through the official start script's environment,
-  `EXTRA_JVM_OPTS="-Dclient_redirect_check_interval_seconds=5 -DByPassPermCheckError=false"` and
-  `JVM_HEAP_OPTS`.
+- **The broker settings** are `standalone.yml` (the auth provider and the setting provider; the HTTP
+  API off; a cluster environment name, which the broker requires) and, through the official start
+  script's environment, `EXTRA_JVM_OPTS` (the README's fail-safe settings `-DMQTT3Enabled=false
+  -DMQTT4Enabled=false -DMQTT5Enabled=false -Dsetting_provide_init_value=true`, then
+  `-Dclient_redirect_check_interval_seconds=5 -DByPassPermCheckError=false`) and `JVM_HEAP_OPTS`.
 
 ## What each part checks
 
 1. **The plugin loads**: the plugins folder holds only the plugin jar; the broker logs one plugin,
-   `bifromq-k8s`, with `MqttLoginAuthProvider` as auth provider and
-   `MqttLoginClientBalancer` as client balancer; nothing names the demo plugin; the type exists
+   `bifromq-k8s`, with `MqttLoginAuthProvider` as auth provider,
+   `MqttLoginClientBalancer` as client balancer and `MqttLoginSettingProvider` as setting provider;
+   nothing names the demo plugin; the type exists
    only under the configured group; the first full read succeeded.
 5. **The JVM options reach the JVM**: each option is on PID 1's command line, and the broker logs
-   `client_redirect_check_interval_seconds=5` and `ByPassPermCheckError=false` as in effect. The
+   `client_redirect_check_interval_seconds=5`, `ByPassPermCheckError=false` and its own
+   `MQTT3Enabled`, `MQTT4Enabled` and `MQTT5Enabled` off as in effect. The
    broker's HTTP API is off: a publish through it, which would need no login, is refused a connection.
-2. **Logins and rights**: right password accepted (3.1.1 and 5); wrong password refused (CONNACK
-   4 and 134); a client id other than the user name refused (5); a publish no entry allows refused
+2. **Logins and rights**: right password accepted (3.1, 3.1.1 and 5: the plugin switched each
+   protocol on); wrong password and an unknown login refused (CONNACK 4 and 134); a client id other than the user name refused (5); a publish no entry allows refused
    (MQTT 5: PUBACK 135; MQTT 3.1.1: the broker closes the connection, as 3.1.1 has no refusal
    code); a granted read arrives; listening on `#`, `$SYS/#` or a sibling prefix refused (SUBACK
    128 and 135). A last will no entry allows refuses the login. The API server itself refuses a
@@ -89,6 +93,11 @@ status is 0 only when every check passes.
    `MQTTLOGIN_NAMESPACE` and no namespace file. The broker still uses the plugin's auth provider (not
    its development one, which accepts everyone), a made-up login is refused (CONNACK 128 and 3), and
    `/ready`, the metrics and the broker's output say why.
+9. **No plugin at all refuses every connection**: a third broker runs with the same settings over an
+   empty plugins folder. It logs that it uses its development login check (which admits everyone)
+   and its built-in settings; every CONNECT, as made-up logins, `tenant/user` forms and a real
+   login's name and password, is refused on the protocol version (MQTT 3.1 and 3.1.1: CONNACK 1;
+   MQTT 5: 132), none is ever accepted and no message is sent.
 
 It also records, without judging: how long the broker takes to accept its first login after the
 plugin is ready (the broker's own warm-up, tens of seconds).

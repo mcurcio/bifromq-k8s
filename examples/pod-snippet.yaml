@@ -10,8 +10,13 @@ spec:
     - name: bifromq
       image: apache/bifromq:4.0.1-incubating
       env:
+        # The first four are REQUIRED: every MQTT protocol stays off until the plugin's login check
+        # runs (the README's "Fail-safe start"; settingProviderFQN in bifromq-standalone.yml).
         - name: EXTRA_JVM_OPTS
-          value: "-Dclient_redirect_check_interval_seconds=10 -DByPassPermCheckError=false"
+          value: >-
+            -DMQTT3Enabled=false -DMQTT4Enabled=false -DMQTT5Enabled=false
+            -Dsetting_provide_init_value=true
+            -Dclient_redirect_check_interval_seconds=10 -DByPassPermCheckError=false
         # Optional: every key has a default (see the README's configuration table).
         - name: MQTTLOGIN_API_GROUP
           value: mqtt.mcurcio.github.io
@@ -23,7 +28,7 @@ spec:
         - name: plugin-status
           containerPort: 9180
       # 200 once the plugin's first full read of the logins is done. Keep this probe: it also keeps
-      # a broker whose plugin did not load, and so accepts everyone, out of the Service.
+      # a broker whose plugin did not load, and so refuses everyone, out of the Service.
       readinessProbe:
         httpGet:
           path: /ready

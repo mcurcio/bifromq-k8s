@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  bifromq-k8s: one shaded pf4j jar (target/bifromq-k8s.jar) holding two
+  bifromq-k8s: one shaded pf4j jar (target/bifromq-k8s.jar) holding three
   BifroMQ extensions over one watched table of MqttLogin objects. Built and tested inside the
   multi-stage Dockerfile beside this file (no host toolchain needed); the type definition the tests
   read is deploy/mqttlogin-crd.yaml.
@@ -93,6 +93,12 @@
     <dependency>
       <groupId>org.apache.bifromq</groupId>
       <artifactId>bifromq-plugin-client-balancer</artifactId>
+      <version>${bifromq.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.bifromq</groupId>
+      <artifactId>bifromq-plugin-setting-provider</artifactId>
       <version>${bifromq.version}</version>
       <scope>provided</scope>
     </dependency>
