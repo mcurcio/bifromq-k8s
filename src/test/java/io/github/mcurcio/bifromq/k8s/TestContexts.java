@@ -10,8 +10,9 @@ import org.apache.bifromq.type.ClientInfo;
 import org.pf4j.DefaultPluginDescriptor;
 
 /**
- * A plugin context as BifroMQ makes one, without init() (no cluster, no port), and with the
- * settings init would read.
+ * A plugin context as BifroMQ makes one, without init() (no cluster, no port), with the settings
+ * init would read, and with its setting provider built (the broker builds it before any auth
+ * provider).
  */
 final class TestContexts {
 
@@ -28,6 +29,7 @@ final class TestContexts {
   static MqttLoginContext context() {
     MqttLoginContext context = new MqttLoginContext(descriptor());
     context.settings(SETTINGS);
+    new MqttLoginSettingProvider(context);
     return context;
   }
 
@@ -41,6 +43,7 @@ final class TestContexts {
           }
         };
     context.settings(SETTINGS);
+    new MqttLoginSettingProvider(context);
     return context;
   }
 

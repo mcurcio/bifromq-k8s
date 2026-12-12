@@ -28,6 +28,7 @@ status is 0 only when every check passes.
 | `livetest-bifromq` | `apache/bifromq:4.0.1-incubating` | one broker pod |
 | `livetest-broken` | the same | a broker pod whose plugin cannot start |
 | `livetest-empty` | the same | a broker pod with no plugin at all (an empty plugins folder) |
+| `livetest-unsafe` | the same | a broker pod with one protocol switch (`-DMQTT5Enabled=false`) left out |
 | `livetest-mqtt`, `livetest-sub-*` | `eclipse-mosquitto` | MQTT clients (3.1.1 and 5) |
 
 - **The type** is `deploy/mqttlogin-crd.yaml`, installed under the group `mqtt.example.com`
@@ -98,6 +99,10 @@ status is 0 only when every check passes.
    and its built-in settings; every CONNECT, as made-up logins, `tenant/user` forms and a real
    login's name and password, is refused on the protocol version (MQTT 3.1 and 3.1.1: CONNACK 1;
    MQTT 5: 132), none is ever accepted and no message is sent.
+10. **A protocol switch left on is caught by the plugin**: a fourth broker runs the first broker's
+    setup without `-DMQTT5Enabled=false`. The plugin refuses every login, a real one included
+    (CONNACK 128 and 3), none is ever accepted, and `/ready` (503), the metrics and the broker's
+    output name the missing option.
 
 It also records, without judging: how long the broker takes to accept its first login after the
 plugin is ready (the broker's own warm-up, tens of seconds).

@@ -1,6 +1,7 @@
 package io.github.mcurcio.bifromq.k8s.core;
 
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Whether the plugin started. A start-up error never fails the plugin itself: a broker whose auth
@@ -10,20 +11,23 @@ import java.util.Optional;
  */
 public final class StartUp {
 
-  private volatile String failure;
+  private final AtomicReference<String> failure = new AtomicReference<>();
 
-  /** Records why the plugin could not start. {@code reason} is served on {@code /ready}: no secrets. */
+  /**
+   * Records why the plugin could not start. {@code reason} is served on {@code /ready}: no secrets. The
+   * first reason is kept: a later failure is often a consequence of the first.
+   */
   public void fail(String reason) {
     // Never null: a failure without a message still refuses.
-    failure = reason == null ? "unknown error" : reason;
+    failure.compareAndSet(null, reason == null ? "unknown error" : reason);
   }
 
   /** Why the plugin could not start, or empty. */
   public Optional<String> failure() {
-    return Optional.ofNullable(failure);
+    return Optional.ofNullable(failure.get());
   }
 
   public boolean failed() {
-    return failure != null;
+    return failure.get() != null;
   }
 }
