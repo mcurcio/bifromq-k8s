@@ -93,6 +93,9 @@ when it is, or why the plugin could not start.
 
 ## Upgrading to 3.0
 
+2.1.0 already carries this change: it was released without its breaking-change mark, so treat
+2.1.0 like 3.0.0.
+
 3.0.0 needs the broker settings of [Fail-safe start](#fail-safe-start-required): add the three
 `-D...Enabled=false` options and `-Dsetting_provide_init_value=true` to the JVM options, and
 `settingProviderFQN` to the broker's config, in the same change as the new plugin. A 3.0 plugin in
