@@ -1,13 +1,19 @@
-# The broker settings the plugin needs, in BifroMQ's conf/standalone.yml. Of the plugin's
-# extensions only the auth provider is named here: the broker picks up the plugin's client balancer on its own (it uses the first
-# client balancer it finds, so install no other plugin that provides one).
+# The broker settings the plugin needs, in BifroMQ's conf/standalone.yml. The plugin's auth provider
+# and setting provider are named here; the broker picks up the plugin's client balancer on its own (it
+# uses the first client balancer it finds, so install no other plugin that provides one).
 #
-# Two more settings are JVM system properties, passed through the official start script's
+# More settings are JVM system properties, passed through the official start script's
 # EXTRA_JVM_OPTS (see pod-snippet.yaml):
+#   -DMQTT3Enabled=false -DMQTT4Enabled=false   REQUIRED (with settingProviderFQN below): every MQTT
+#   -DMQTT5Enabled=false                        protocol is off until the plugin's login check runs,
+#   -Dsetting_provide_init_value=true           so a broker whose plugin did not load refuses every
+#                                               connection (the README's "Fail-safe start")
 #   -Dclient_redirect_check_interval_seconds=10  how often the broker asks the plugin about each
 #                                                open connection (the broker's default is 600)
 #   -DByPassPermCheckError=false                 a failed permission check denies, never grants
 authProviderFQN: "io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider"
+# REQUIRED: switches the protocols back on, for the plugin's tenant, once its login check runs.
+settingProviderFQN: "io.github.mcurcio.bifromq.k8s.MqttLoginSettingProvider"
 
 mqttServiceConfig:
   server:

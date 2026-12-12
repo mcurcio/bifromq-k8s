@@ -5,8 +5,8 @@ import org.apache.bifromq.plugin.BifroMQPluginDescriptor;
 
 /**
  * The plugin (Plugin-Id {@code bifromq-k8s}). BifroMQ makes one {@link MqttLoginContext}
- * for it and hands that context to both extensions: {@link MqttLoginAuthProvider} and {@link
- * MqttLoginClientBalancer}.
+ * for it and hands that context to each of its extensions: {@link MqttLoginAuthProvider}, {@link
+ * MqttLoginClientBalancer} and {@link MqttLoginSettingProvider}.
  */
 public final class MqttLoginPlugin extends BifroMQPlugin<MqttLoginContext> {
 

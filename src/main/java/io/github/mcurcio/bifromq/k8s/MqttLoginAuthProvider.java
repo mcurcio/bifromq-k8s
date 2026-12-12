@@ -37,6 +37,9 @@ import org.pf4j.Extension;
  *       re-asked as a subscribe). Unsubscribe is always granted.
  *   <li>Fails closed: an error is a Reject{Error} or a Denied, never a grant; and a plugin that could
  *       not start ({@link StartUp}) refuses every login and every check.
+ *   <li>Its constructor's last step marks the login check as running ({@link
+ *       MqttLoginContext#loginCheck()}), which lets {@link MqttLoginSettingProvider} switch the MQTT
+ *       protocols on.
  * </ul>
  *
  * <p>MQTT 5 logins use the interface's default, which delegates to {@link #auth(MQTT3AuthData)}.
@@ -56,6 +59,9 @@ public final class MqttLoginAuthProvider implements IAuthProvider {
     this.startUp = context.startUp();
     this.table = context.table();
     this.metrics = context.metrics();
+    // Last, after everything that can throw: the protocols go on only for a login check that was built
+    // (MqttLoginSettingProvider). A constructor that fails leaves them off.
+    context.loginCheck().markRunning();
   }
 
   @Override

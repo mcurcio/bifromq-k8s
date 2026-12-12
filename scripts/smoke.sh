@@ -3,7 +3,7 @@
 # and runnable locally:
 #   - the image holds exactly one file, /bifromq-k8s.jar;
 #   - the jar's manifest names the plugin (Plugin-Id, Plugin-Class);
-#   - META-INF/extensions.idx names both extensions;
+#   - META-INF/extensions.idx names all three extensions;
 #   - no package the broker supplies (or that must not load twice) is bundled;
 #   - no example or README line pins a concrete plugin version (they go stale: write <version>).
 set -euo pipefail
@@ -14,6 +14,7 @@ want_class=io.github.mcurcio.bifromq.k8s.MqttLoginPlugin
 want_extensions=(
   io.github.mcurcio.bifromq.k8s.MqttLoginAuthProvider
   io.github.mcurcio.bifromq.k8s.MqttLoginClientBalancer
+  io.github.mcurcio.bifromq.k8s.MqttLoginSettingProvider
 )
 # The broker's own (or not needed): slf4j, pf4j, the BifroMQ API, protobuf, micrometer, netty.
 forbidden='^(org/slf4j/|org/pf4j/|org/apache/bifromq/|com/google/protobuf/|io/micrometer/|io/netty/)'
@@ -71,4 +72,4 @@ if [ -n "$bad" ]; then
   exit 1
 fi
 
-echo "OK: $image holds only the plugin jar, named $want_id, with both extensions and no forbidden package"
+echo "OK: $image holds only the plugin jar, named $want_id, with its three extensions and no forbidden package"
