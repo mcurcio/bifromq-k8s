@@ -32,7 +32,7 @@ however many go together: its login is refused and its sessions end (it fails cl
 ## Contents
 
 - [Quickstart](#quickstart)
-- [Upgrading to 2.1](#upgrading-to-21)
+- [Upgrading to 3.0](#upgrading-to-30)
 - [Upgrading from 1.x](#upgrading-from-1x)
 - [Configuration](#configuration)
 - [The MqttLogin type](#the-mqttlogin-type)
@@ -91,13 +91,13 @@ Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
 The broker refuses every login until the plugin's first full read is done; `/ready` (below) says
 when it is, or why the plugin could not start.
 
-## Upgrading to 2.1
+## Upgrading to 3.0
 
-2.1.0 needs the broker settings of [Fail-safe start](#fail-safe-start-required): add the three
+3.0.0 needs the broker settings of [Fail-safe start](#fail-safe-start-required): add the three
 `-D...Enabled=false` options and `-Dsetting_provide_init_value=true` to the JVM options, and
-`settingProviderFQN` to the broker's config, in the same change as the new plugin. A 2.1 plugin in
+`settingProviderFQN` to the broker's config, in the same change as the new plugin. A 3.0 plugin in
 a broker without the protocol switches off refuses every login and serves `/ready` 503 with the
-missing option, so the pod never becomes ready; a plugin older than 2.1.0 with these settings
+missing option, so the pod never becomes ready; a plugin older than 3.0.0 with these settings
 leaves every protocol off, so the broker refuses every connection ("Rollback" under
 [Fail-safe start](#fail-safe-start-required)). Roll back the plugin and the settings together.
 
@@ -384,9 +384,9 @@ What it costs, and what to know:
   refuses every login too and `/ready` answers 503 with the reason.
 - **Other tenants** stay off. The plugin gives every login its one tenant, so this changes nothing
   for its own logins.
-- **Rollback.** A plugin older than 2.1.0 has no setting provider, so with these settings it leaves
+- **Rollback.** A plugin older than 3.0.0 has no setting provider, so with these settings it leaves
   every protocol off and the broker refuses every connection, valid logins included: closed, but an
-  outage. Roll the plugin back together with the settings, or keep 2.1.0 or later.
+  outage. Roll the plugin back together with the settings, or keep 3.0.0 or later.
 - **Deleting the settings** reopens both cases above. A protocol switch left on is caught by the
   plugin while it loads (`/ready` 503, so the pod leaves its Service), but in the second case the
   broker still admits anyone who dials the pod directly, and in the first nothing catches it. A
