@@ -357,6 +357,14 @@ check "the plugins folder holds only the plugin's directory (the demo plugin is 
   test "$plugins" = "$(printf './bifromq-k8s/lib/bifromq-k8s.jar\n./bifromq-k8s/plugin.properties')"
 check "the plugins folder is read-only to the broker" \
   bash -c "! docker exec '$broker' touch '$plugins_dir/x' 2>/dev/null"
+# Why the README asks for the empty subfolder: a read-only folder without it gives the image no place.
+mkdir -p "$work/no-subfolder"
+no_subfolder=0
+out=$(docker run --rm --network none --entrypoint true -v "$work/no-subfolder:$plugins_dir:ro" \
+  --mount "type=image,source=$plugin_image,target=$plugins_dir/bifromq-k8s" "$broker_image" 2>&1) || no_subfolder=$?
+evidence <<<"$out"
+check "with a read-only folder that lacks the subfolder, the container does not start" test "$no_subfolder" = 125
+check "because the subfolder cannot be created" has "$out" "$plugins_dir/bifromq-k8s.*read-only file system"
 check "exactly one plugin loaded" test "$(count "$loaded" 'Loaded plugin:')" = 1
 check "the plugin loaded is bifromq-k8s" has "$loaded" 'Loaded plugin: bifromq-k8s@'
 check "the auth provider is MqttLoginAuthProvider" \

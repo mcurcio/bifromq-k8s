@@ -52,8 +52,9 @@ status is 0 only when every check passes.
 ## What each part checks
 
 1. **The plugin loads**: the broker image ships a demo plugin, yet the plugins folder holds only the
-   plugin's directory (its descriptor and its jar) and is read-only; the broker logs one plugin,
-   `bifromq-k8s`, with `MqttLoginAuthProvider` as auth provider,
+   plugin's directory (its descriptor and its jar) and is read-only; with a read-only
+   folder that lacks the empty subfolder `bifromq-k8s`, the container does not start; the broker logs
+   one plugin, `bifromq-k8s`, with `MqttLoginAuthProvider` as auth provider,
    `MqttLoginClientBalancer` as client balancer and `MqttLoginSettingProvider` as setting provider;
    nothing names the demo plugin, and its metrics server (port 9090) is not running; the type exists
    only under the configured group; the first full read succeeded. **No bad login gets in during
