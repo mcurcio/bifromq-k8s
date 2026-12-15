@@ -7,7 +7,9 @@
 #     same one (id, class, version, provider);
 #   - META-INF/extensions.idx names all three extensions;
 #   - no package the broker supplies (or that must not load twice) is bundled;
-#   - no example or README line pins a concrete plugin version (they go stale: write <version>).
+#   - no example or README line pins a concrete plugin version (they go stale: write <version>);
+#   - wherever the README says to mount a folder of your own over the broker's plugins folder, it says
+#     read-only and names the subfolder it must hold: without that one the container does not start.
 set -euo pipefail
 
 image=${1:?usage: smoke.sh <image>}
@@ -29,6 +31,16 @@ pins=$(grep -rnE 'ghcr\.io/[^[:space:]]+/bifromq-k8s[:@]' "$root/examples" "$roo
 if [ -n "$pins" ]; then
   echo "FAIL: write <version>, not a concrete plugin version:" >&2
   echo "$pins" >&2
+  exit 1
+fi
+
+# One line per paragraph, list item or table row: an indented line continues the one before it.
+folder_steps=$(awk '/^ +[^ ]/ { sub(/^ +/, " "); printf "%s", $0; next } { printf "\n%s", $0 } END { print "" }' "$root/README.md" |
+  grep -F "\`/home/bifromq/plugins\`" | grep -F 'folder of your own' || true)
+incomplete=$(grep -vE "read-only folder of your own.*holding only an empty folder \`bifromq-k8s\`" <<<"$folder_steps" || true)
+if [ -z "$folder_steps" ] || [ -n "$incomplete" ]; then
+  echo "FAIL: the README must ask for a read-only folder of your own, holding only an empty folder \`bifromq-k8s\`:" >&2
+  echo "${incomplete:-(no such instruction found)}" >&2
   exit 1
 fi
 

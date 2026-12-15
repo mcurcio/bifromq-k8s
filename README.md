@@ -139,7 +139,9 @@ version. Up to 3.x the image held only `/bifromq-k8s.jar` and was mounted as the
 itself; now it is a plugin directory, mounted as a subfolder of a folder of your own
 ([The plugins folder](#the-plugins-folder)):
 
-1. Mount an empty folder of your own at `/home/bifromq/plugins`, where the image was mounted.
+1. Mount a read-only folder of your own, holding only an empty folder `bifromq-k8s`, at
+   `/home/bifromq/plugins`, where the image was mounted. Without the folder inside it, the container
+   does not start.
 2. Mount the image at `/home/bifromq/plugins/bifromq-k8s`.
 
 Do both: with the second alone, the broker's demo plugin loads too. The MqttLogin type, the broker
