@@ -29,7 +29,7 @@ status is 0 only when every check passes.
 | `livetest-broken` | the same | a broker pod whose plugin cannot start |
 | `livetest-empty` | the same | a broker pod with no plugin at all (an empty plugins folder) |
 | `livetest-unsafe` | the same | a broker pod with one protocol switch (`-DMQTT5Enabled=false`) left out |
-| `livetest-mqtt`, `livetest-sub-*` | `eclipse-mosquitto` | MQTT clients (3.1.1 and 5) |
+| `livetest-mqtt`, `livetest-sub-*`, `livetest-knocker` | `eclipse-mosquitto` | MQTT clients (3.1.1 and 5) |
 
 - **The type** is `deploy/mqttlogin-crd.yaml`, installed under the group `mqtt.example.com`
   with the kustomize patch from the README's "Installing under another group"; the broker gets
@@ -39,9 +39,10 @@ status is 0 only when every check passes.
   API server's CA and the namespace are mounted at `/var/run/secrets/kubernetes.io/serviceaccount`,
   with `KUBERNETES_SERVICE_HOST`/`PORT` set, exactly as Kubernetes does for a pod. The tenant is
   left at its default.
-- **The plugin** is the plugin image mounted over the broker's `plugins` folder
-  (`--mount type=image`, Docker's equivalent of a pod's image volume), which hides the image's
-  demo plugin.
+- **The plugin** is the plugin image mounted at `plugins/bifromq-k8s` (`--mount type=image`,
+  Docker's equivalent of a pod's image volume), inside a read-only host folder mounted over the
+  broker's `plugins` folder, which hides the broker image's demo plugin: the README's "The plugins
+  folder".
 - **The broker settings** are `standalone.yml` (the auth provider and the setting provider; the HTTP
   API off; a cluster environment name, which the broker requires) and, through the official start
   script's environment, `EXTRA_JVM_OPTS` (the README's fail-safe settings `-DMQTT3Enabled=false
@@ -50,11 +51,16 @@ status is 0 only when every check passes.
 
 ## What each part checks
 
-1. **The plugin loads**: the plugins folder holds only the plugin jar; the broker logs one plugin,
+1. **The plugin loads**: the broker image ships a demo plugin, yet the plugins folder holds only the
+   plugin's directory (its descriptor and its jar) and is read-only; the broker logs one plugin,
    `bifromq-k8s`, with `MqttLoginAuthProvider` as auth provider,
    `MqttLoginClientBalancer` as client balancer and `MqttLoginSettingProvider` as setting provider;
-   nothing names the demo plugin; the type exists
-   only under the configured group; the first full read succeeded.
+   nothing names the demo plugin, and its metrics server (port 9090) is not running; the type exists
+   only under the configured group; the first full read succeeded. **No bad login gets in during
+   start-up**: from before the broker starts until after it has accepted a real login, a made-up
+   login and a real one with a wrong password keep trying, over MQTT 5 and 3.1.1. The broker answers
+   some of them before it accepts the real login, refuses every one and takes no message from them.
+   A broker still warming up refuses valid logins too, so both are tried again once it accepts one.
 5. **The JVM options reach the JVM**: each option is on PID 1's command line, and the broker logs
    `client_redirect_check_interval_seconds=5`, `ByPassPermCheckError=false` and its own
    `MQTT3Enabled`, `MQTT4Enabled` and `MQTT5Enabled` off as in effect. The
@@ -112,4 +118,4 @@ plugin is ready (the broker's own warm-up, tens of seconds).
 - A hung watch (connection alive, no events): the plugin's backstop is a full read every 300 s;
   proving it needs a network cut that leaves the API server reachable to others, and a 5-minute
   wait.
-- More than one broker pod, and the image volume in a real pod.
+- More than one broker pod, and the mounts of `examples/pod-snippet.yaml` in a real pod.

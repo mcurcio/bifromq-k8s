@@ -32,6 +32,8 @@ however many go together: its login is refused and its sessions end (it fails cl
 ## Contents
 
 - [Quickstart](#quickstart)
+- [The plugins folder](#the-plugins-folder)
+- [Upgrading to 4.0](#upgrading-to-40)
 - [Upgrading to 3.0](#upgrading-to-30)
 - [Upgrading from 1.x](#upgrading-from-1x)
 - [Configuration](#configuration)
@@ -49,9 +51,9 @@ Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
 
 | What | Where |
 |---|---|
-| The image (holds only `/bifromq-k8s.jar`; `linux/amd64`, `linux/arm64`) | `ghcr.io/mcurcio/bifromq-k8s:<version>`, the version without the `v` (`1.0.0`) |
+| The image (one [plugin directory](#the-plugins-folder), files only; `linux/amd64`, `linux/arm64`) | `ghcr.io/mcurcio/bifromq-k8s:<version>`, the version without the `v` (`1.0.0`) |
 | The type definition (a CustomResourceDefinition) | release asset `mqttlogin-crd.yaml` |
-| The jar, and the checksums of both files | release assets `bifromq-k8s-<version>.jar`, `SHA256SUMS` |
+| The jar, and the checksums of the jar and the type definition | release assets `bifromq-k8s-<version>.jar`, `SHA256SUMS` |
 
 1. Install the type (once per cluster; the download URL takes the release tag, with the `v`):
 
@@ -67,12 +69,12 @@ Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
 
 3. Add the plugin to the broker's pod, name its auth provider and setting provider in the broker's
    config, and turn the broker's own MQTT protocols off ([Fail-safe start](#fail-safe-start-required)):
-   [`examples/pod-snippet.yaml`](examples/pod-snippet.yaml) mounts the plugin image as the
-   broker's `plugins` folder (an image volume, so the official `apache/bifromq` image runs
-   unmodified) and sets the JVM options, and
+   [`examples/pod-snippet.yaml`](examples/pod-snippet.yaml) mounts the plugin image in
+   [the plugins folder](#the-plugins-folder) (an image volume, so the official `apache/bifromq`
+   image runs unmodified) and sets the JVM options, and
    [`examples/bifromq-standalone.yml`](examples/bifromq-standalone.yml) is the broker config.
-   Outside Kubernetes image volumes, copy the jar from the release into the broker's `plugins`
-   folder instead.
+   Without image volumes, put the release's jar into a folder of your own and mount that folder as
+   the broker's `plugins` folder.
 
 4. Create a login from [`examples/mqttlogin.yaml`](examples/mqttlogin.yaml) with a new random
    password. The example's own password, `change-me`, is published with its hash: never apply
@@ -90,6 +92,62 @@ Each [release](https://github.com/mcurcio/bifromq-k8s/releases) publishes:
 
 The broker refuses every login until the plugin's first full read is done; `/ready` (below) says
 when it is, or why the plugin could not start.
+
+## The plugins folder
+
+The image is laid out as one pf4j plugin directory:
+
+```
+/plugin.properties
+/lib/bifromq-k8s.jar
+```
+
+The broker loads every plugin it finds in `/home/bifromq/plugins`, whether a plugin directory like this
+one or a plain jar. The official image ships a demo plugin there, which opens a metrics server without
+a login on port 9090 and brings a login check that by default admits everyone. So two things are mounted, in this shape:
+
+| Mounted at | What | Why |
+|---|---|---|
+| `/home/bifromq/plugins` | a read-only folder of your own, holding only an empty folder `bifromq-k8s` | It hides the image's folder, demo plugin included. Never leave it out. |
+| `/home/bifromq/plugins/bifromq-k8s` | the plugin image | The plugin. |
+
+- **Kubernetes**: [`examples/pod-snippet.yaml`](examples/pod-snippet.yaml). The folder is an
+  `emptyDir`. Its `bifromq-k8s` subfolder comes from a second mount of that `emptyDir` with
+  `subPath: bifromq-k8s`: the container runtime cannot create it in a read-only folder, and the
+  container would not start.
+- **Docker** (Engine 28 or later, for image mounts); the broker settings of
+  [Fail-safe start](#fail-safe-start-required) come on top:
+
+  ```bash
+  mkdir -p plugins/bifromq-k8s
+  docker run \
+    -v "$PWD/plugins:/home/bifromq/plugins:ro" \
+    --mount type=image,source=ghcr.io/mcurcio/bifromq-k8s:<version>,target=/home/bifromq/plugins/bifromq-k8s \
+    apache/bifromq:4.0.1-incubating
+  ```
+
+Another plugin sits beside this one the same way, under its own folder name. Install none that brings
+a client balancer of its own ([Broker settings](#broker-settings)).
+
+After a change to these mounts, check the broker's log: one `Loaded plugin:` line for each plugin you
+mounted, and no other.
+
+## Upgrading to 4.0
+
+4.0.0 changes the image's layout, so **you must change its mount** in the same change as the new
+version. Up to 3.x the image held only `/bifromq-k8s.jar` and was mounted as the plugins folder
+itself; now it is a plugin directory, mounted as a subfolder of a folder of your own
+([The plugins folder](#the-plugins-folder)):
+
+1. Mount an empty folder of your own at `/home/bifromq/plugins`, where the image was mounted.
+2. Mount the image at `/home/bifromq/plugins/bifromq-k8s`.
+
+Do both: with the second alone, the broker's demo plugin loads too. The MqttLogin type, the broker
+settings and the plugin's configuration do not change, and neither does installing the jar itself.
+
+With the 4.0 image at the old place, or a 3.x image at the new one, the broker finds no plugin. With the
+[fail-safe settings](#fail-safe-start-required) it then refuses every connection and the pod never becomes
+ready; without them it admits everyone. So to go back to 3.x, change the mount back with the version.
 
 ## Upgrading to 3.0
 
@@ -344,10 +402,10 @@ restarts included. BifroMQ 4.0.1 does not ensure this by itself: whenever no aut
 it uses a development one that admits every login and grants every topic, even with
 `authProviderFQN` set. Two cases lead there:
 
-1. **The plugin is missing**: the plugins folder is empty or mounted elsewhere, the jar is damaged,
-   or the broker's version does not fit. No `/ready` is served, so a readiness probe keeps the pod
-   out of its Service, but anyone who dials the pod directly is admitted until a probe or a person
-   stops it.
+1. **The plugin is missing**: the plugins folder is empty, the image is mounted in the wrong place
+   ([The plugins folder](#the-plugins-folder)), the jar is damaged, or the broker's version does
+   not fit. No `/ready` is served, so a readiness probe keeps the pod out of its Service, but anyone
+   who dials the pod directly is admitted until a probe or a person stops it.
 2. **The plugin loads but its login check fails to build** (a class it needs is missing, say). The
    broker builds each extension on its own and skips one that fails, so it falls back to the
    development login check while the rest of the plugin, `/ready` and `/metrics` included, runs and
@@ -389,7 +447,8 @@ What it costs, and what to know:
   for its own logins.
 - **Rollback.** A plugin older than 3.0.0 has no setting provider, so with these settings it leaves
   every protocol off and the broker refuses every connection, valid logins included: closed, but an
-  outage. Roll the plugin back together with the settings, or keep 3.0.0 or later.
+  outage. Roll the plugin back together with the settings, or keep 3.0.0 or later. Going back from 4.x
+  to 3.x also changes the [image's mount](#upgrading-to-40).
 - **Deleting the settings** reopens both cases above. A protocol switch left on is caught by the
   plugin while it loads (`/ready` 503, so the pod leaves its Service), but in the second case the
   broker still admits anyone who dials the pod directly, and in the first nothing catches it. A
@@ -469,14 +528,15 @@ Everything builds in Docker; no Java or Maven is needed on the host.
 
 ```bash
 docker buildx build -t bifromq-k8s .  # the image; runs every unit test
-scripts/smoke.sh bifromq-k8s        # the image holds the jar and nothing else
+scripts/smoke.sh bifromq-k8s        # the image holds the plugin directory and nothing else
 scripts/release-build.sh 0.0.0-dev  # the release assets, into dist/
 livetest/run.sh                     # the plugin in a real broker against k3s
 ```
 
 The [live test](livetest/README.md) runs the official broker with the plugin against a real
 Kubernetes API server (k3s) and real MQTT clients, and checks logins, rights, rotation, removal,
-an API outage and a broker with no plugin at all end to end. CI runs all four on every pull request.
+an API outage, bad logins from the broker's first moment on, and a broker with no plugin at all, end
+to end. CI runs all four on every pull request.
 
 ## Extending
 

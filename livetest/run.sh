@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live test of bifromq-k8s: the official BifroMQ image with the plugin image mounted as
-# its plugins folder, a real Kubernetes API server (k3s) holding the MqttLogin type and objects,
+# a subfolder of a plugins folder of our own, a real Kubernetes API server (k3s) holding the MqttLogin type and objects,
 # and real MQTT clients (mosquitto). Needs only Docker; CI runs it on every pull request. See
 # README.md for what each check proves and how to read the results.
 #
@@ -26,6 +26,15 @@ broker_image=apache/bifromq:4.0.1-incubating@sha256:4f1e0f617d7666e4c218e8dfc9de
 mqtt_image=eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9
 plugin_image=${PLUGIN_IMAGE:-bifromq-k8s:livetest}
 
+# The plugins folder, as the README's "The plugins folder" gives it: a read-only folder of our own over
+# the image's (which hides the demo plugin there), holding one empty folder for the plugin image to
+# be mounted on.
+plugins_dir=/home/bifromq/plugins
+plugin_mounts=(
+  -v "$work/plugins:$plugins_dir:ro"
+  --mount "type=image,source=$plugin_image,target=$plugins_dir/bifromq-k8s"
+)
+
 net=bifromq-livetest
 k3s=livetest-k3s
 broker=livetest-bifromq
@@ -33,6 +42,7 @@ broken=livetest-broken
 empty=livetest-empty
 unsafe=livetest-unsafe
 tools=livetest-mqtt
+knocker=livetest-knocker
 namespace=livetest
 # The type is installed under a group other than the default, the way the README says, and the
 # plugin is told that group: this tests the configurable group end to end.
@@ -181,7 +191,7 @@ save_logs() {
     >"$work/logs/broker-plugin-warn-error.log" 2>/dev/null || true
   curl -fsS "http://127.0.0.1:$status_port/metrics" >"$work/logs/metrics.txt" 2>/dev/null || true
   local c
-  for c in "$broker" "$broken" "$empty" "$unsafe"; do docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true; done
+  for c in "$broker" "$broken" "$empty" "$unsafe" "$knocker"; do docker logs -t "$c" >"$work/logs/$c.log" 2>&1 || true; done
   docker exec "$broken" sh -c 'cat logs/plugin.log' >"$work/logs/$broken-plugin.log" 2>/dev/null || true
   docker exec "$empty" sh -c 'cat logs/plugin.log logs/info.log' >"$work/logs/$empty-plugin-info.log" 2>/dev/null || true
   docker exec "$unsafe" sh -c 'cat logs/plugin.log' >"$work/logs/$unsafe-plugin.log" 2>/dev/null || true
@@ -210,9 +220,10 @@ fi
 
 # ---------------------------------------------------------------- setup
 
-mkdir -p "$work/sa" "$work/crd"
-: >"$results"
 clean
+rm -rf "$work/plugins"
+mkdir -p "$work/sa" "$work/crd" "$work/plugins/bifromq-k8s"
+: >"$results"
 trap finish EXIT
 
 log "== setup"
@@ -294,9 +305,22 @@ create_login sharer 1 "$(acl allow:subscribe:canary/#)"
 log "logins: $(kc -n "$namespace" get mqttlogins -o name | tr '\n' ' ')"
 
 docker run -d --name "$tools" --network "$net" --entrypoint sleep "$mqtt_image" infinity >/dev/null
+# Two bad logins, a made-up one and the canary's with a wrong password, keep trying the broker one
+# after the other, over MQTT 5 and 3.1.1, from before it starts until after it has accepted a real
+# login. Part 1 judges every answer. -t, as in sub: each line is written, and time-stamped, as it happens.
+# shellcheck disable=SC2016 # $1 is the inner shell's.
+docker run -d -t --name "$knocker" --network "$net" --entrypoint sh "$mqtt_image" -c '
+  while true; do
+    for version in 5 mqttv311; do
+      for login in intruder canary; do
+        timeout 10 mosquitto_pub -d -h "$1" -V "$version" -q 1 -i "$login" -u "$login" -P wrong -t canary/x -m hi
+      done
+    done
+    sleep 1
+  done' knocker "$broker" >/dev/null
 docker run -d --name "$broker" --hostname bifromq --network "$net" \
   -p "127.0.0.1:$status_port:9180" \
-  --mount "type=image,source=$plugin_image,target=/home/bifromq/plugins" \
+  "${plugin_mounts[@]}" \
   -v "$here/standalone.yml:/home/bifromq/conf/standalone.yml:ro" \
   -v "$work/sa:/var/run/secrets/kubernetes.io/serviceaccount:ro" \
   -e KUBERNETES_SERVICE_HOST=k3s -e KUBERNETES_SERVICE_PORT=6443 \
@@ -310,16 +334,29 @@ canary_ok() { pub -V mqttv311 -i canary -u canary -P "$(password canary)" -t can
 wait_until 120 canary_ok || { log "the broker never accepted the canary's login"; exit 1; }
 log "first accepted login after $(secs "$started" "$(now)") s (broker warm-up)"
 broker_started=$(docker inspect -f '{{.State.StartedAt}}' "$broker")
+accepted_at=$(now)
+# Go on until each bad login has had two more answers (one per version). A broker still warming up
+# refuses a valid login too, so only answers from now on show that the bad ones alone are refused.
+answered_since() {
+  [ "$(docker logs --since "$accepted_at" "$knocker" 2>&1 | grep -c "Client $1 received CONNACK")" -ge 2 ]
+}
+knocked_after() { answered_since intruder && answered_since canary; }
+wait_until 90 knocked_after || true
+docker stop -t 1 "$knocker" >/dev/null
 
 # ---------------------------------------------------------------- 1. the plugin loads
 
 log ""
 log "== 1. the plugin loads, and the demo plugin is not used"
-plugins=$(docker exec "$broker" ls /home/bifromq/plugins)
+demo=$(docker run --rm --entrypoint ls "$broker_image" "$plugins_dir" | grep '^demo-plugin-.*\.jar$' || true)
+plugins=$(docker exec "$broker" sh -c 'cd "$1" && find . -type f | sort' find "$plugins_dir")
 loaded=$(docker exec "$broker" sh -c 'grep -h -E "Loaded plugin|Auth provider plugin type|Client balancer loaded|Setting provider plugin|demo" logs/info.log logs/plugin.log' || true)
-printf 'plugins folder: %s\n%s\n' "$plugins" "$loaded" | evidence
-check "the plugins folder holds only the plugin jar (the image's demo jar is hidden)" \
-  test "$plugins" = bifromq-k8s.jar
+printf 'in the broker image: %s\nplugins folder:\n%s\n%s\n' "$demo" "$plugins" "$loaded" | evidence
+check "the broker image ships a demo plugin in its plugins folder (so hiding it matters)" test -n "$demo"
+check "the plugins folder holds only the plugin's directory (the demo plugin is hidden)" \
+  test "$plugins" = "$(printf './bifromq-k8s/lib/bifromq-k8s.jar\n./bifromq-k8s/plugin.properties')"
+check "the plugins folder is read-only to the broker" \
+  bash -c "! docker exec '$broker' touch '$plugins_dir/x' 2>/dev/null"
 check "exactly one plugin loaded" test "$(count "$loaded" 'Loaded plugin:')" = 1
 check "the plugin loaded is bifromq-k8s" has "$loaded" 'Loaded plugin: bifromq-k8s@'
 check "the auth provider is MqttLoginAuthProvider" \
@@ -329,6 +366,26 @@ check "the client balancer is MqttLoginClientBalancer" \
 check "the setting provider is MqttLoginSettingProvider" \
   has "$loaded" 'Setting provider plugin type: io\.github\.mcurcio\.bifromq\.k8s\.MqttLoginSettingProvider'
 check "nothing from the demo plugin is named" lacks "$loaded" demo
+out=$(mq wget -O - "http://$broker:9090/metrics" 2>&1) || true
+head -5 <<<"$out" | evidence
+check "the demo plugin's open metrics server (port 9090) is not running" has "$out" 'Connection refused'
+
+# The bad logins that ran from before the broker started.
+bad=$(docker logs "$knocker" 2>&1)
+bad_after=$(docker logs --since "$accepted_at" "$knocker" 2>&1)
+first_refused=$(log_time "$knocker" 'received CONNACK')
+{ grep -o -E 'received CONNACK \([0-9]+\)' <<<"$bad" | sort | uniq -c; } | evidence
+log "  measured: bad logins from before the start; first answered $(secs "$started" "${first_refused:-$started}") s after it, a real login accepted after $(secs "$started" "$accepted_at") s"
+check "bad logins reached the broker while it was starting, before it accepted a real one" \
+  le "${first_refused:-9999999999}" "$accepted_at"
+check "a bad login was never accepted, from the broker's first answer on" lacks "$bad" 'CONNACK \(0\)'
+check "and none published a message" lacks "$bad" 'received PUBACK'
+for login in intruder canary; do
+  for code in 134 4; do
+    check "once a real login is accepted, the bad login as $login is refused by the plugin ($code)" \
+      has "$bad_after" "Client $login received CONNACK \($code\)"
+  done
+done
 check "the type is installed only under the configured group $group" \
   test "$(kc get crd -o name | grep -c mqttlogins)" = 1
 check "the first full read went through the service account" metric_is mqtt_login_full_reads_total'{result="success"}' 1.0
@@ -661,7 +718,7 @@ log "== 8. a plugin that cannot start refuses every login"
 # plugin here would open the broker: without an auth provider it accepts everyone.
 docker run -d --name "$broken" --hostname bifromq-broken --network "$net" \
   -p "127.0.0.1:$broken_port:9180" \
-  --mount "type=image,source=$plugin_image,target=/home/bifromq/plugins" \
+  "${plugin_mounts[@]}" \
   -v "$here/standalone.yml:/home/bifromq/conf/standalone.yml:ro" \
   -e EXTRA_JVM_OPTS="$extra_jvm_opts" -e JVM_HEAP_OPTS="$heap_opts" \
   "$broker_image" >/dev/null
@@ -705,7 +762,7 @@ log "== 9. with no plugin at all, every connection is refused"
 # settings, which the -D options turn off: it refuses every connection on the protocol version, which it
 # checks after the login. Nothing of the plugin runs here.
 docker run -d --name "$empty" --hostname bifromq-empty --network "$net" \
-  --tmpfs /home/bifromq/plugins \
+  --tmpfs "$plugins_dir" \
   -v "$here/standalone.yml:/home/bifromq/conf/standalone.yml:ro" \
   -e EXTRA_JVM_OPTS="$extra_jvm_opts" -e JVM_HEAP_OPTS="$heap_opts" \
   "$broker_image" >/dev/null
@@ -729,7 +786,7 @@ done
 evidence <<<"$out"
 plugin_log=$(docker exec "$empty" sh -c 'cat logs/plugin.log logs/info.log' | grep -E 'DEV ONLY|Loaded plugin' || true)
 evidence <<<"$plugin_log"
-check "the plugins folder is empty" test -z "$(docker exec "$empty" ls -A /home/bifromq/plugins)"
+check "the plugins folder is empty" test -z "$(docker exec "$empty" ls -A "$plugins_dir")"
 check "the broker runs its development login check, which admits every login" \
   has "$plugin_log" 'No auth provider plugin available, use DEV ONLY'
 check "and its built-in settings" has "$plugin_log" 'No setting provider plugin available, use DEV ONLY'
@@ -749,7 +806,7 @@ log "== 10. a broker with a protocol switch left on: the plugin refuses every lo
 # even a real one, and keeps the pod out of its Service with /ready 503.
 docker run -d --name "$unsafe" --hostname bifromq-unsafe --network "$net" \
   -p "127.0.0.1:$unsafe_port:9180" \
-  --mount "type=image,source=$plugin_image,target=/home/bifromq/plugins" \
+  "${plugin_mounts[@]}" \
   -v "$here/standalone.yml:/home/bifromq/conf/standalone.yml:ro" \
   -v "$work/sa:/var/run/secrets/kubernetes.io/serviceaccount:ro" \
   -e KUBERNETES_SERVICE_HOST=k3s -e KUBERNETES_SERVICE_PORT=6443 \
