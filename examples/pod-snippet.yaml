@@ -1,8 +1,9 @@
 # Not a complete manifest: the parts of a broker pod template (in a StatefulSet or Deployment)
-# that install the plugin. The plugin image holds only the jar and is mounted as the broker's
-# plugins folder with an image volume (Kubernetes' ImageVolume feature), so the official broker
-# image runs unmodified. Replace <version> with a release (the README's
-# Quickstart); deploy this in the namespace of the MqttLogin objects (mqtt in these examples).
+# that install the plugin. The plugin image holds one plugin directory, mounted with an image volume
+# (Kubernetes' ImageVolume feature) as a subfolder of a plugins folder that belongs to the pod, so
+# the official broker image runs unmodified and its own demo plugin stays hidden (the README's "The
+# plugins folder"). Replace <version> with a release (the README's Quickstart); deploy this in the
+# namespace of the MqttLogin objects (mqtt in these examples).
 spec:
   # The service account examples/rbac.yaml binds.
   serviceAccountName: bifromq
@@ -34,8 +35,20 @@ spec:
           path: /ready
           port: plugin-status
       volumeMounts:
+        # The broker's plugins folder: the pod's own, empty but for the plugins named below. Keep this
+        # mount: without it the broker also loads the demo plugin its image ships in this folder.
         - name: plugins
           mountPath: /home/bifromq/plugins
+          readOnly: true
+        # Makes the empty subfolder the plugin image is mounted on (the kubelet creates a subPath that
+        # is missing; inside the read-only folder above nothing else could).
+        - name: plugins
+          mountPath: /run/plugin-mountpoints/bifromq-k8s
+          subPath: bifromq-k8s
+          readOnly: true
+        # The plugin. Another plugin takes two more mounts like these, under its own name.
+        - name: bifromq-k8s
+          mountPath: /home/bifromq/plugins/bifromq-k8s
           readOnly: true
         - name: config
           mountPath: /home/bifromq/conf/standalone.yml
@@ -43,6 +56,8 @@ spec:
           readOnly: true
   volumes:
     - name: plugins
+      emptyDir: {}
+    - name: bifromq-k8s
       image:
         reference: ghcr.io/mcurcio/bifromq-k8s:<version>
         pullPolicy: IfNotPresent

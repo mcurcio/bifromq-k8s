@@ -11,6 +11,9 @@
   Every version is pinned exactly. The BifroMQ plugin API, pf4j and slf4j are `provided`: the
   broker supplies them (its class loader sends org.apache.bifromq.plugin., org.apache.bifromq.type.,
   com.google.protobuf. and io.micrometer.core. to the parent, and pf4j sends org.pf4j. there).
+
+  The plugin's identity (plugin.id, plugin.class, plugin.provider) has one home, the properties
+  below: the jar's manifest and the image's plugin.properties are both written from them.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -46,6 +49,11 @@
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+    <!-- The plugin's identity: the one home of what the manifest and plugin.properties say. -->
+    <plugin.id>bifromq-k8s</plugin.id>
+    <plugin.class>io.github.mcurcio.bifromq.k8s.MqttLoginPlugin</plugin.class>
+    <plugin.provider>Matt Curcio</plugin.provider>
+
     <!-- The newest plugin API on Maven Central; the 4.0.1 broker's API classes are
          signature-identical (checked with javap). The live test runs the 4.0.1 broker. -->
     <bifromq.version>4.0.0-incubating</bifromq.version>
@@ -190,6 +198,26 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-resources-plugin</artifactId>
         <version>3.5.0</version>
+        <executions>
+          <!-- target/plugin/plugin.properties: the descriptor pf4j reads from the image's plugin
+               directory (src/main/plugin, filtered from the plugin.* properties above). -->
+          <execution>
+            <id>plugin-descriptor</id>
+            <phase>process-resources</phase>
+            <goals>
+              <goal>copy-resources</goal>
+            </goals>
+            <configuration>
+              <outputDirectory>${project.build.directory}/plugin</outputDirectory>
+              <resources>
+                <resource>
+                  <directory>${project.basedir}/src/main/plugin</directory>
+                  <filtering>true</filtering>
+                </resource>
+              </resources>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -279,9 +307,11 @@
                   <manifestEntries>
                     <!-- Jackson ships Java-version-specific classes under META-INF/versions. -->
                     <Multi-Release>true</Multi-Release>
-                    <Plugin-Id>bifromq-k8s</Plugin-Id>
-                    <Plugin-Class>io.github.mcurcio.bifromq.k8s.MqttLoginPlugin</Plugin-Class>
+                    <Plugin-Id>${plugin.id}</Plugin-Id>
+                    <Plugin-Class>${plugin.class}</Plugin-Class>
                     <Plugin-Version>${project.version}</Plugin-Version>
+                    <Plugin-Provider>${plugin.provider}</Plugin-Provider>
+                    <Plugin-Description>${project.description}</Plugin-Description>
                   </manifestEntries>
                 </transformer>
               </transformers>

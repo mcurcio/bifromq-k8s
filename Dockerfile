@@ -1,16 +1,21 @@
-# bifromq-k8s as a files-only image: one shaded pf4j jar at
-# /bifromq-k8s.jar and nothing else. Mount it (a Kubernetes image volume, or
-# `docker run --mount type=image`) as the broker's plugins folder, so the official apache/bifromq
-# image runs unmodified.
+# bifromq-k8s as a files-only image, laid out as one pf4j plugin directory:
+#
+#   /plugin.properties       the pf4j descriptor (id, class, version)
+#   /lib/bifromq-k8s.jar     the shaded plugin jar
+#
+# Mount it (a Kubernetes image volume, or `docker run --mount type=image`) as the subfolder
+# bifromq-k8s of a plugins folder of your own, mounted over the broker's: the official
+# apache/bifromq image then runs unmodified, its own demo plugin stays hidden, and other plugins
+# can sit beside this one (the README's "The plugins folder").
 #
 # The Java toolchain stays in the build stage; `mvn verify` there runs every test, so a red test
 # fails the image build. `-C` fails the build on a downloaded artifact whose checksum does not
 # match (Maven only warns by default). The build stage runs on the build host's own platform: the
-# jar is the same for every platform the image is published for.
+# files are the same for every platform the image is published for.
 #
 #   docker buildx build --build-arg VERSION=1.2.3 -t bifromq-k8s .
-#   docker buildx build --build-arg VERSION=1.2.3 --target jar --output dist .   # the jar alone
-#   docker buildx build --build-context jar=dist -t bifromq-k8s .   # an image of a jar built before
+#   docker buildx build --build-arg VERSION=1.2.3 --target jar --output dist .   # the files alone
+#   docker buildx build --build-context jar=dist -t bifromq-k8s .   # an image of files built before
 #
 # The base is pinned by tag and digest. To refresh the digest (the multi-arch index digest):
 #   docker buildx imagetools inspect maven:3.9-eclipse-temurin-17 --format '{{json .Manifest.Digest}}'
@@ -34,14 +39,17 @@ ARG VERSION=0.0.0-SNAPSHOT
 COPY deploy ./deploy
 COPY src ./src
 RUN mvn -B -ntp -C -Dmaven.repo.local=/deps -Drevision="$VERSION" verify \
- && cp target/bifromq-k8s.jar "/bifromq-k8s-$VERSION.jar"
+ && mkdir /out \
+ && cp target/bifromq-k8s.jar "/out/bifromq-k8s-$VERSION.jar" \
+ && cp target/plugin/plugin.properties /out/plugin.properties
 
-# The jar alone under its versioned name, for `--target jar --output <dir>` (release assets).
+# The versioned jar and its descriptor, for `--target jar --output <dir>` (release assets).
 FROM scratch AS jar
-COPY --from=build /bifromq-k8s-*.jar /
+COPY --from=build /out/ /
 
-# The image: the jar alone, at a fixed path, taken from the `jar` stage. A release's image passes
-# the release's own assets as that stage (`--build-context jar=dist`), so the image holds the very
-# jar SHA256SUMS lists instead of a second build of it.
+# The image: the plugin directory, taken from the `jar` stage. A release's image passes the
+# release's own files as that stage (`--build-context jar=dist`), so the image holds the very jar
+# SHA256SUMS lists instead of a second build of it.
 FROM scratch
-COPY --from=jar /bifromq-k8s-*.jar /bifromq-k8s.jar
+COPY --from=jar /plugin.properties /plugin.properties
+COPY --from=jar /bifromq-k8s-*.jar /lib/bifromq-k8s.jar
