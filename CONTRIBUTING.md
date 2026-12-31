@@ -41,5 +41,6 @@ lives only in the tag.
 | `build(deps):` (a dependency the jar bundles) | patch |
 | `docs:`, `test:`, `ci:`, `chore:`, `refactor:` | none |
 
-A squash merge keeps only the pull request's title as the commit message, so write the title as
-a Conventional Commit too.
+Pull requests are merged with a merge commit, which keeps every commit of the branch. So write each
+commit as a Conventional Commit: the highest type among them decides the release, and the notes
+list each. The pull request's title decides nothing.
